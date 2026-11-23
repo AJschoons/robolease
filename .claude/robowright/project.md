@@ -1,0 +1,223 @@
+# Project hook — robolease (this repository)
+
+In-repo hook, per the Robowright worker handbook's `PROJECT-HOOK.md`, resolution rule 1: it travels
+with every checkout. Fourteen sections, fixed order; a section that does not apply says
+`None in this repository.`
+
+This file is the maintainer's development workflow. Nothing the tool ships — the package, the docs,
+the skill, the adapter — reads it or names Robowright.
+
+Commands in §2 to §4 verified: not yet; the repository was empty when this was written. A row that
+names a unit is written by that unit and does not exist before it; that unit's change re-verifies
+the row and updates this line. Learning-topics list: none.
+
+## 1 · Identity
+
+| | |
+|---|---|
+| Origin | Set when the remote exists. An in-repo hook needs no match line |
+| Main clone | Wherever this checkout is; every path below is relative to `git rev-parse --show-toplevel` |
+| Base ref | `main` |
+| Artifact ids | Package `robolease`; commands `robolease` and `robolease-admin` |
+
+**Clients**
+
+None in this repository.
+
+**A machine may run the tool from this repo's main clone** (a pinned checkout). A session running
+from a worktree edits a copy nothing runs until the Owner accepts the change.
+
+## 2 · Preflight extras
+
+- `git status --short` on the main clone is empty, or every line is explained in the ledger. A
+  dirty main clone is not this session's to touch; note it and continue.
+- `/usr/bin/python3 -c 'import sys; print(sys.version_info[:2])'` prints `(3, 9)`. Anything else:
+  the Python 3.9 floor is unproven on this machine. Say so in the ledger and in the change
+  description, and continue; it does not block.
+- From `robolease-000-bootstrap` on: the personal-details check is wired. That unit records the
+  command here. Missing → stop, `verification-failed`.
+
+## 3 · Worktree
+
+Worktrees live inside the repo at `.worktrees/<slug>`, excluded by `.gitignore`.
+
+```sh
+git worktree add -b robowright/<slug> "$(git rev-parse --show-toplevel)/.worktrees/<slug>" main
+```
+
+- Branch `robowright/<slug>`, `<slug>` matching the session directory's; unit N of a stack is
+  `robowright/<slug>-u<N>`.
+- Teardown: removing the worktree and deleting the branch are Owner-only; hand the Owner the
+  commands.
+
+## 4 · Build
+
+No compiled product. The build step is a syntax pass over every changed script, redirected to
+`<session_dir>/evidence/build-<unit>.log`:
+
+```sh
+git diff --name-only --diff-filter=d <base>..HEAD -- '*.py' | xargs -r /usr/bin/python3 -m py_compile; echo "EXIT=$?"
+git diff --name-only --diff-filter=d <base>..HEAD -- '*.sh' | xargs -r -n1 bash -n; echo "EXIT=$?"
+```
+
+- **Verdict**: the two `EXIT=` lines, both `0`. Read by the `log-reader` agent or by `grep '^EXIT='`.
+- **Build output directory**: none; `run.json.build_output` stays `""`.
+- **Hang**: none possible; both commands finish in seconds. No output after 60 s is a machine problem.
+- **Infrastructure failure**: `/usr/bin/python3` or `bash` missing. Not a verdict; stop `verification-failed`.
+- **Gate command**: None in this repository.
+
+## 5 · Tests
+
+One runner, `tests/run.sh` (written by `robolease-000-bootstrap`), runs every `unittest` suite
+under `tests/` with `/usr/bin/python3` from the repo root and ends with the whole-tree
+personal-details check, redirected to a log. Each unit that adds a suite adds its row:
+
+| Suite | Command | Ships in |
+|---|---|---|
+| Personal-details check, whole tree | Recorded by `robolease-000-bootstrap` | `robolease-000-bootstrap` |
+
+- **Verdict lines**: `Ran N tests in …` then `OK`, or `FAILED (failures=F, errors=E)`; exit code
+  `0` / `1`. Counts are test cases. `tests/run.sh` prints one line per suite and ends `EXIT=<n>`.
+  Read by `log-reader` or `tail -3`; never a grep for a test name.
+- **Scoping**: `/usr/bin/python3 -m unittest <module>.<Class>.<test>` from the repo root; a unit
+  that adds no suite runs none scoped and still owes the whole-suite run below.
+- **Hang**: every suite fakes `xcrun`, `adb` and `emulator` and runs in a scratch `HOME`, so each
+  finishes in about a minute or less. No line for 120 s is a hang. Kill, re-run once; twice is a
+  gate failure.
+- **Infrastructure failure**: `/usr/bin/python3` missing. Not a verdict.
+- **Whole suite** = `tests/run.sh`.
+- **Source-file patterns** (a commit touching any owes the whole suite): `*.py`, `*.sh`, and any
+  `*.json` the package or an adapter loads. Markdown and evidence owe nothing.
+
+## 6 · Kind checks
+
+- **`behavior`**: the `bdd` standard — `worker-spec` writes the behavior table and failing tests
+  from the brief before the implementation; red evidence before the first implementing commit. For
+  a behavior ported from an earlier tool, the expected values come from the characterization table
+  the brief cites, never from the earlier tool's code.
+- **`tests`**: the `load-bearing-tests` skill; one mutation per new test that must redden it.
+- **`docs`**: `doc-gate` through the `reviewer-docs` agent on every prose file the unit added or
+  rewrote, ledger under `<session_dir>/reviews/`. A skill file also passes the
+  `writing-for-agents` skill's checks.
+- **`refactor`**: every row of `git diff -M --name-status <base>..HEAD` is `R100` or `D`, or the
+  brief names the row; then the whole suite.
+- **`ui`**: None in this repository.
+
+## 7 · Device
+
+**The suites need none.** They fake `xcrun`, `adb` and `emulator` and use a scratch `HOME`;
+`run.json.locks` is `[]` for a unit with no real-device check.
+
+**A real-device check runs only when the brief asks for one**, and then under these rules:
+
+- It touches only devices it created itself, named `RoboLease Test <n>`, and deletes them before
+  handoff and on an early stop. It never boots, shuts down, erases or deletes any other device.
+- The pool spec and the lease store it uses are under the session's scratch directory, passed by
+  the tool's own flag or environment override. It never reads or writes the machine's real spec or
+  store.
+- One `simctl` command at a time. Never `simctl shutdown all`, `simctl erase all` or
+  `killall Simulator`.
+- Evidence (the command, its output, a `simctl list` before and after) goes to
+  `<session_dir>/evidence/<unit>/`.
+- **Lock**: `ios-build`, added to `run.json.locks` by the brief. It protects simulator state shared
+  by every session on the machine. The launcher holds it for the session, per the machine profile
+  → Launch → Concurrency; a session never takes or releases it by hand.
+
+An Android real-device check has no rules yet; `robolease-007-android-spike` writes them.
+
+## 8 · Regression sweep
+
+None in this repository. The end-of-stack check is `tests/run.sh`.
+
+## 9 · Commits and history
+
+Subject `<area>: <what changed>`, lowercase, no period — `lease: reap a lease whose owner pid is
+gone`, `tests: the runner`. Body says why; the verdict lines live in the change description and
+the evidence logs. A commit that fixes a failing verdict quotes the new one. Trailer:
+`Co-Authored-By: <model name as launched> <noreply@anthropic.com>`. The commit tool is the machine
+profile's. No history rewriting on `main`; fold-and-restack only on the session's own
+`robowright/` branches, with a backup ref `backup/<slug>/<name>` first and
+`git diff <backup> <rewritten>` empty for the tip after.
+
+## 10 · Publishing
+
+publish_strategy: local-branch
+
+**Published means: a local branch in the Robowright Session's worktree, plus the Explainer's owner
+brief in the project folder's owner-brief directory.**
+
+**Nothing is pushed. No pull requests.**
+
+**Accepting.** Finished work is integrated into local `main` only when the Owner accepts it. A
+branch behind local `main` is rebased first; the script squashes it onto local `main`,
+fast-forwards, and prints the worktree teardown, which is the Owner's too. **The Owner pushes.**
+No role does.
+
+accept: ~/.claude/skills/lead/scripts/accept.sh --tip <tip> --message <session_dir>/prs/<unit>/commit-message.txt <session_dir> — the Owner runs it, `<tip>` the full id of the branch tip that was reviewed
+
+**What a finished change carries.** One change description for the whole change, at
+`<session_dir>/prs/<unit>.md`: what changed and why, how it was verified (verdict lines quoted),
+and what is still owed. Plain Markdown, no pull-request template. Beside it, the squash message at
+`<session_dir>/prs/<unit>/commit-message.txt`, following §9. **Review-size ceiling:** under 300
+lines of core logic per change, a ceiling and not a target. **Base for the next brief:** local
+`main`, always; a predecessor branch not yet in `main` is not a valid base.
+
+Plus, for this repository: **a change that adds or rewrites text a user reads lists it in the
+change description under a "copy for the Owner" heading** — README and docs passages, command
+help, and error messages, each quoted with its file and line.
+
+## 11 · Toolbelt map
+
+None in this repository. No MCP servers: no brief here names one in `run.json.mcp`.
+
+## 12 · Traps
+
+- **A test never calls the real `xcrun`, `adb` or `emulator`, and never reads or writes the real
+  `$HOME`.** A fake on `PATH` and a scratch `HOME`, every suite.
+- **`python3` on `PATH` may be newer than 3.9.** Verdicts come from `/usr/bin/python3`. Python 3.9
+  has no `tomllib`, no `match` statement, and no `X | Y` in an annotation evaluated at run time.
+- **Standard library only.** A third-party import is a new dependency, which is the Owner's call.
+- **This repository becomes public with its whole history.** From the first commit: invented
+  examples only. No home-directory path with a real user name, no real device identifier, no
+  session id, no measurement from a real run, no name of a person, employer or private repository.
+  The personal-details check is a tripwire, not a review.
+- **Robowright is named in this file and nowhere else.** The package, docs, skill and adapter
+  never name it or read its paths.
+- **A sandboxed shell may refuse a script's `simctl` subprocess** while allowing a direct
+  `xcrun simctl` call. Unverified against the harness's docs. In a real-device check that failure
+  is infrastructure, not a red.
+- **No committed `__pycache__`.** `.gitignore` covers it; a `.pyc` in `git status` is a finding.
+
+## 13 · Naming
+
+Slugs, not ticket keys.
+
+| What | Form |
+|---|---|
+| Unit of work | `<project>-<NNN>-<slug>` — e.g. `robolease-001-ios-lease` |
+| Base ref | `main` |
+| Branch | `robowright/<slug>`; unit N of a stack `robowright/<slug>-u<N>` |
+| Planner session | `planner-<slug>` |
+| Lead session | `lead-<project>` |
+| Worker session | `worker-<model>-<slug>` |
+| Explainer session | `explainer-<slug>` |
+| Attended task session | `task-<slug>` |
+
+File names inside a session directory are constants: `BRIEF.md`, `run.json`, `LEDGER.md`,
+`HANDOFF.md`, `HANDBACK.md`, `INTAKE.md`, `STOP`.
+
+## 14 · Duties
+
+Run after the profile's rows for the same point.
+
+| Role | Extension point | Run |
+|---|---|---|
+| Planner | `planner.brief` | None in this repository. |
+| Worker | `worker.preflight` | None in this repository. |
+| Worker | `worker.unit-gate` | **The personal-details sweep**, from `robolease-000-bootstrap` on: the whole-tree check §5 names, over the worktree; a hit is a HOLD naming the file and line |
+| Worker | `worker.publish` | **The "copy for the Owner" check.** A change that adds or rewrites text a user reads carries the heading §10 requires; add it if it is missing |
+| Lead | `lead.tick` | None in this repository. |
+| Lead | `lead.intake` | None in this repository. |
+| Lead | `lead.post-publish` | None in this repository. |
+| Explainer | `explainer.publish` | None in this repository. |
+| Reviewer | `reviewer.overlay` | None in this repository. |
