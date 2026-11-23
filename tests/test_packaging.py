@@ -1,0 +1,173 @@
+"""Packaging and agent instructions: what an installer and a cold-start agent read first."""
+import os
+import re
+import shutil
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+CLEARED = None
+
+# The workflow tool's name and its hook's path, assembled so this file does not contain them.
+TOOL_WORD = "robo" + "wright"
+HOOK_PATH = ".claude/" + TOOL_WORD + "/project.md"
+
+SHIMS = ("bin/robolease", "bin/robolease-admin")
+
+SCRIPTS = (
+    "bin/robolease",
+    "bin/robolease-admin",
+    "tools/check_personal_details.py",
+    "tests/run.sh",
+    "robolease/__init__.py",
+    "robolease/cli.py",
+    "robolease/admin.py",
+)
+
+# A `python3` not preceded by `/usr/bin/`.
+BARE_PYTHON = r"(?<!/usr/bin/)\bpython" + "3" + r"\b"
+
+
+def read(relpath):
+    return (ROOT / relpath).read_text(encoding="utf-8")
+
+
+def scratch_env(home, denylist):
+    """A minimal environment: scratch HOME, system paths only, no inherited git or python state."""
+    env = {
+        "HOME": str(home),
+        "PATH": "/usr/bin:/bin:/usr/sbin:/sbin",
+        "LANG": "en_US.UTF-8",
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "PYTHONDONTWRITEBYTECODE": "1",
+    }
+    tmp = os.environ.get("TMPDIR")
+    if tmp:
+        env["TMPDIR"] = tmp
+    if denylist is not CLEARED:
+        env["ROBOLEASE_DENYLIST"] = str(denylist)
+    return env
+
+
+# MARK: - pyproject.toml, and where the version lives
+
+class PyProject(unittest.TestCase):
+
+    def setUp(self):
+        self.text = read("pyproject.toml")
+
+    def test_requires_python_3_9_or_newer(self):
+        """requires-python is ">=3.9" — the supported floor; a higher one locks out the system interpreter"""
+        self.assertRegex(self.text, r'(?m)^requires-python\s*=\s*">=3\.9"\s*$')
+
+    def test_declares_both_console_scripts(self):
+        """both commands are console scripts on their main — an install without one loses half the tool"""
+        self.assertIn("[project.scripts]", self.text)
+        self.assertIn('robolease = "robolease.cli:main"', self.text)
+        self.assertIn('robolease-admin = "robolease.admin:main"', self.text)
+
+    def test_lists_no_dependencies(self):
+        """no dependency is declared — standard library only; a dependency is the maintainer's call"""
+        self.assertNotRegex(self.text, r'(?m)^\s*dependencies\s*=\s*\[\s*["\']')
+        self.assertNotIn("optional-dependencies", self.text)
+
+    def test_builds_with_setuptools(self):
+        """the build backend is setuptools — what an install from git builds with"""
+        self.assertRegex(self.text, r'(?m)^build-backend\s*=\s*"setuptools\.build_meta"\s*$')
+
+    def test_reads_the_version_from_the_package(self):
+        """pyproject.toml takes the version from robolease.__version__ — two copies would drift"""
+        self.assertRegex(self.text, r'attr\s*=\s*"robolease\.__version__"')
+
+
+class VersionLivesInOnePlace(unittest.TestCase):
+
+    def test_package_init_sets_the_version(self):
+        """robolease/__init__.py holds `__version__ = "0.0.0"` — the one place to change it"""
+        self.assertRegex(read("robolease/__init__.py"), r'(?m)^__version__\s*=\s*"0\.0\.0"\s*$')
+
+    def test_no_other_packaged_file_spells_the_version(self):
+        """no other file spells 0.0.0 — a second copy is the one nobody bumps"""
+        for relpath in ("pyproject.toml", "robolease/cli.py", "robolease/admin.py") + SHIMS:
+            with self.subTest(relpath):
+                self.assertNotIn("0.0.0", read(relpath))
+
+
+# MARK: - every script names /usr/bin/python3, never python3
+
+class SystemInterpreter(unittest.TestCase):
+
+    def test_shims_start_with_the_system_python_shebang(self):
+        """each shim's first line is `#!/usr/bin/python3` — PATH's python3 may be newer than the 3.9 floor"""
+        for relpath in SHIMS:
+            with self.subTest(relpath):
+                self.assertEqual("#!/usr/bin/python3", read(relpath).splitlines()[0])
+
+    def test_no_script_names_a_bare_python3(self):
+        """no script calls a bare python3 — that resolves to whatever PATH holds, not the 3.9 floor"""
+        for relpath in SCRIPTS:
+            with self.subTest(relpath):
+                self.assertNotRegex(read(relpath), BARE_PYTHON)
+
+
+# MARK: - AGENTS.md and the README stub
+
+class AgentsMd(unittest.TestCase):
+
+    def setUp(self):
+        self.text = read("AGENTS.md")
+
+    def test_names_each_exact_term(self):
+        """AGENTS.md spells the interpreter, the runner, HOME and the subject form — a cold-start agent copies them"""
+        for term in ("/usr/bin/python3", "tests/run.sh", "HOME", "<area>: <what changed>"):
+            with self.subTest(term):
+                self.assertIn(term, self.text)
+
+    def test_names_each_working_rule_in_any_case(self):
+        """AGENTS.md names standard library only, fakes, a scratch home, invented examples"""
+        for phrase in ("standard library", "fake", "scratch", "invented"):
+            with self.subTest(phrase):
+                self.assertIn(phrase, self.text.lower())
+
+
+class Readme(unittest.TestCase):
+
+    def test_is_one_paragraph_under_an_optional_title(self):
+        """the README is a one-paragraph stub — the real README is written at release"""
+        body = "\n".join(line for line in read("README.md").splitlines() if not line.startswith("#"))
+        paragraphs = [block for block in re.split(r"\n\s*\n", body) if block.strip()]
+
+        self.assertEqual(1, len(paragraphs), paragraphs)
+
+    def test_says_not_released_yet(self):
+        """the README says "not released yet" — nobody should install a tool with no verbs"""
+        self.assertIn("not released yet", read("README.md").lower())
+
+
+# MARK: - nothing but the hook names the workflow tool
+
+class OnlyTheHookNamesTheTool(unittest.TestCase):
+
+    @classmethod
+    def setUpClass(cls):
+        cls.scratch = Path(tempfile.mkdtemp(prefix="packaging-"))
+        cls.addClassCleanup(shutil.rmtree, str(cls.scratch), True)
+
+    def test_git_grep_finds_the_word_only_in_the_hook(self):
+        """`git grep -il` finds the tool's name in the hook alone — the repository becomes public"""
+        result = subprocess.run(
+            ["git", "grep", "-il", TOOL_WORD],
+            cwd=str(ROOT),
+            env=scratch_env(self.scratch, CLEARED),
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+
+        self.assertEqual(HOOK_PATH + "\n", result.stdout, result.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,20 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "robolease"
+description = "Lease simulators and devices to coding agents."
+readme = "README.md"
+requires-python = ">=3.9"
+dynamic = ["version"]
+
+[project.scripts]
+robolease = "robolease.cli:main"
+robolease-admin = "robolease.admin:main"
+
+[tool.setuptools]
+packages = ["robolease"]
+
+[tool.setuptools.dynamic]
+version = {attr = "robolease.__version__"}

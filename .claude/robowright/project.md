@@ -7,7 +7,7 @@ with every checkout. Fourteen sections, fixed order; a section that does not app
 This file is the maintainer's development workflow. Nothing the tool ships — the package, the docs,
 the skill, the adapter — reads it or names Robowright.
 
-Commands in §2 to §4 verified: not yet; the repository was empty when this was written. A row that
+Commands in §2 to §5 verified on 2026-11-22 at d35ec5e1c7ee66c6f9733ff544c1f924f027209e. A row that
 names a unit is written by that unit and does not exist before it; that unit's change re-verifies
 the row and updates this line. Learning-topics list: none.
 
@@ -34,8 +34,9 @@ from a worktree edits a copy nothing runs until the Owner accepts the change.
 - `/usr/bin/python3 -c 'import sys; print(sys.version_info[:2])'` prints `(3, 9)`. Anything else:
   the Python 3.9 floor is unproven on this machine. Say so in the ledger and in the change
   description, and continue; it does not block.
-- From `robolease-000-bootstrap` on: the personal-details check is wired. That unit records the
-  command here. Missing → stop, `verification-failed`.
+- The personal-details check is wired: `/usr/bin/python3 tools/check_personal_details.py` exists
+  and exits 0 over the worktree. `tests/run.sh` also runs it with `--commits main..HEAD`. Missing →
+  stop, `verification-failed`.
 
 ## 3 · Worktree
 
@@ -53,10 +54,12 @@ git worktree add -b robowright/<slug> "$(git rev-parse --show-toplevel)/.worktre
 ## 4 · Build
 
 No compiled product. The build step is a syntax pass over every changed script, redirected to
-`<session_dir>/evidence/build-<unit>.log`:
+`<session_dir>/evidence/build-<unit>.log`. The Python line compiles in memory and writes nothing:
+`py_compile` writes bytecode under Apple's `sys.pycache_prefix` in `~/Library/Caches`, which a
+sandboxed session cannot write. It also covers the extensionless shims under `bin/`.
 
 ```sh
-git diff --name-only --diff-filter=d <base>..HEAD -- '*.py' | xargs -r /usr/bin/python3 -m py_compile; echo "EXIT=$?"
+git diff --name-only --diff-filter=d <base>..HEAD -- '*.py' bin | xargs -r /usr/bin/python3 -c 'import sys; [compile(open(f, encoding="utf-8").read(), f, "exec") for f in sys.argv[1:]]'; echo "EXIT=$?"
 git diff --name-only --diff-filter=d <base>..HEAD -- '*.sh' | xargs -r -n1 bash -n; echo "EXIT=$?"
 ```
 
@@ -69,12 +72,17 @@ git diff --name-only --diff-filter=d <base>..HEAD -- '*.sh' | xargs -r -n1 bash 
 ## 5 · Tests
 
 One runner, `tests/run.sh` (written by `robolease-000-bootstrap`), runs every `unittest` suite
-under `tests/` with `/usr/bin/python3` from the repo root and ends with the whole-tree
-personal-details check, redirected to a log. Each unit that adds a suite adds its row:
+under `tests/` with `/usr/bin/python3` from the repo root and ends with the personal-details
+check over the whole tree and over `main..HEAD`, redirected to a log. Each unit that adds a suite
+adds its row:
 
 | Suite | Command | Ships in |
 |---|---|---|
-| Personal-details check, whole tree | Recorded by `robolease-000-bootstrap` | `robolease-000-bootstrap` |
+| Entry points | `/usr/bin/python3 -m unittest tests.test_entry_points` | `robolease-000-bootstrap` |
+| Personal-details check | `/usr/bin/python3 -m unittest tests.test_check_personal_details` | `robolease-000-bootstrap` |
+| Runner | `/usr/bin/python3 -m unittest tests.test_runner` | `robolease-000-bootstrap` |
+| Packaging and instructions | `/usr/bin/python3 -m unittest tests.test_packaging` | `robolease-000-bootstrap` |
+| Personal-details check, whole tree | `/usr/bin/python3 tools/check_personal_details.py`; the runner also runs it with `--commits main..HEAD` | `robolease-000-bootstrap` |
 
 - **Verdict lines**: `Ran N tests in …` then `OK`, or `FAILED (failures=F, errors=E)`; exit code
   `0` / `1`. Counts are test cases. `tests/run.sh` prints one line per suite and ends `EXIT=<n>`.
@@ -214,7 +222,7 @@ Run after the profile's rows for the same point.
 |---|---|---|
 | Planner | `planner.brief` | None in this repository. |
 | Worker | `worker.preflight` | None in this repository. |
-| Worker | `worker.unit-gate` | **The personal-details sweep**, from `robolease-000-bootstrap` on: the whole-tree check §5 names, over the worktree; a hit is a HOLD naming the file and line |
+| Worker | `worker.unit-gate` | **The personal-details sweep**: `/usr/bin/python3 tools/check_personal_details.py` over the worktree, and with `--commits main..HEAD`, as the runner also runs it; a hit is a HOLD naming the file and line, or the commit and field |
 | Worker | `worker.publish` | **The "copy for the Owner" check.** A change that adds or rewrites text a user reads carries the heading §10 requires; add it if it is missing |
 | Lead | `lead.tick` | None in this repository. |
 | Lead | `lead.intake` | None in this repository. |
