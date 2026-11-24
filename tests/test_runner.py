@@ -3,17 +3,17 @@
 Each scenario copies run.sh and the personal-details check into a scratch git tree with two small
 suites of its own, so the runner never recurses into this repository's suites or touches its index.
 """
-import os
 import shutil
 import subprocess
 import tempfile
 import unittest
 from pathlib import Path
 
+from tests.support import CLEARED, scratch_env
+
 ROOT = Path(__file__).resolve().parent.parent
 RUNNER = ROOT / "tests" / "run.sh"
 CHECK = ROOT / "tools" / "check_personal_details.py"
-CLEARED = None
 
 MAC_HOMES = "/Us" + "ers/"
 NAME = "zor" + "bin"
@@ -35,23 +35,6 @@ class Failing(unittest.TestCase):
     def test_fails(self):
         self.assertEqual(3, 1 + 1)
 '''
-
-
-def scratch_env(home, denylist):
-    """A minimal environment: scratch HOME, system paths only, no inherited git or python state."""
-    env = {
-        "HOME": str(home),
-        "PATH": "/usr/bin:/bin:/usr/sbin:/sbin",
-        "LANG": "en_US.UTF-8",
-        "GIT_CONFIG_NOSYSTEM": "1",
-        "PYTHONDONTWRITEBYTECODE": "1",
-    }
-    tmp = os.environ.get("TMPDIR")
-    if tmp:
-        env["TMPDIR"] = tmp
-    if denylist is not CLEARED:
-        env["ROBOLEASE_DENYLIST"] = str(denylist)
-    return env
 
 
 def git(repo, home, *args):

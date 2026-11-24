@@ -1,0 +1,67 @@
+"""The lease store: `leases.json` in the state directory, read and replaced under an exclusive
+lock on `leases.lock` held from the read to the replace."""
+import contextlib
+import fcntl
+import os
+
+from robolease import broker, files
+
+SCHEMA = 1
+STORE_NAME = "leases.json"
+LOCK_NAME = "leases.lock"
+
+
+class Store:
+    def __init__(self, state_dir, leases):
+        self.state_dir = state_dir
+        self.leases = leases
+
+    @property
+    def path(self):
+        return os.path.join(self.state_dir, STORE_NAME)
+
+    def save(self):
+        files.replace_whole(self.path, {"schema": SCHEMA, "leases": self.leases})
+
+
+@contextlib.contextmanager
+def locked(state_dir):
+    """The store, with the lock held until the block ends. Creates the directory and the lock.
+    A store that is not the version-1 shape raises `files.Unreadable` before the block runs."""
+    try:
+        os.makedirs(state_dir, exist_ok=True)
+        lock_file = open(os.path.join(state_dir, LOCK_NAME), "a")
+    except OSError as error:
+        raise files.Unreadable(state_dir, error.strerror or type(error).__name__) from None
+    with lock_file as lock:
+        fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+        try:
+            yield Store(state_dir, _read(os.path.join(state_dir, STORE_NAME)))
+        finally:
+            fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
+
+
+def _read(path):
+    document = files.read_object(path)
+    if document is None:
+        return []
+    if not files.has_schema(document, SCHEMA) or not isinstance(document.get("leases"), list):
+        raise files.Unreadable(path, "not a version %d lease store" % SCHEMA)
+    leases = document["leases"]
+    if not all(broker.is_lease(lease) for lease in leases):
+        raise files.Unreadable(path, "holds a lease that is not the version %d shape" % broker.LEASE_SCHEMA)
+    if _has_repeat(lease["slot"] for lease in leases):
+        raise files.Unreadable(path, "holds more than one lease on a slot")
+    # A releasing lease beside its owner's held one is a pair `acquire` writes itself (Q26).
+    if _has_repeat(lease["owner"] for lease in leases if lease["state"] == broker.HELD):
+        raise files.Unreadable(path, "holds more than one held lease for an owner")
+    return leases
+
+
+def _has_repeat(values):
+    seen = set()
+    for value in values:
+        if value in seen:
+            return True
+        seen.add(value)
+    return False

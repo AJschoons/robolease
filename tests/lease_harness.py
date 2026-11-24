@@ -1,0 +1,409 @@
+"""What the lease suites share: a scratch directory holding a spec, a store, a fake `xcrun` and a
+fake `ps`, and `bin/robolease` run against them as a subprocess with `tests.support.scratch_env`.
+
+Not a suite: `tests/run.sh` runs `tests/test_*.py` only.
+"""
+import json
+import os
+import re
+import shutil
+import stat
+import subprocess
+import tempfile
+import time
+import unittest
+from pathlib import Path
+
+from tests.fake_ps import FakePs
+from tests.fake_xcrun import FakeXcrun, device, simctl_listing
+from tests.support import CLEARED, scratch_env
+
+ROOT = Path(__file__).resolve().parent.parent
+ROBOLEASE = ROOT / "bin" / "robolease"
+TIMEOUT = 60
+
+KIND = "ios-simulator"
+MODEL = "iPhone 17 Pro"
+RUNTIME = "iOS 27.2"
+OWNER = "session-abc"
+OTHER_OWNER = "session-def"
+THIRD_OWNER = "session-ghi"
+DEFAULT_TIME_LIMIT = {"type": "ttl", "seconds": 43200}
+
+# Liveness and the clock. The seams are not documented flags or variables ("All units").
+CLOCK_SEAM = "_ROBOLEASE_NOW"
+SHUTDOWN_LIMIT_SEAM = "_ROBOLEASE_SHUTDOWN_TIMEOUT"
+CLOCK = 1795000000
+GONE_PID = 999999
+UNSIGNALLABLE_PID = 1
+STARTED = "Sun Nov 22 10:00:00 2026"
+RESTARTED = "Mon Nov 23 09:00:00 2026"
+
+# Listing sources. The seams are not documented flags or variables ("All units").
+RETRY_WAIT_SEAM = "_ROBOLEASE_LIST_RETRY_WAIT"
+LIST_LIMIT_SEAM = "_ROBOLEASE_LIST_TIMEOUT"
+
+
+def device_id(n):
+    """`00000000-0000-0000-0000-00000000000n`, the only device ids a fixture uses."""
+    return "00000000-0000-0000-0000-%012d" % n
+
+
+def row(slot, name, runtime=RUNTIME, model=MODEL):
+    """One spec row (D4)."""
+    return {"slot": slot, "kind": KIND, "name": name, "model": model, "runtime": runtime}
+
+
+def sim(name, n, runtime=RUNTIME, model=MODEL, state="Shutdown", available=True):
+    """One listed device with id `device_id(n)`."""
+    return device(name, model, runtime, device_id(n), state=state, available=available)
+
+
+def now():
+    return int(time.time())
+
+
+def time_limit(seconds):
+    """Time-limit evidence (D5)."""
+    return {"type": "ttl", "seconds": seconds}
+
+
+def pid_evidence(pid, started=STARTED):
+    """Pid evidence (D5, D20)."""
+    return {"type": "pid", "pid": pid, "started": started}
+
+
+def lease(slot, name, n, owner=OTHER_OWNER, runtime=RUNTIME, cwd="/Users/you/work/app",
+          evidence=None, acquired_at=None, renewed_at=None, state="held", releasing_at=None,
+          clock=None):
+    """One stored lease in the D5 shape. Defaults keep it alive under every reaping rule: a
+    time limit of 43,200 seconds renewed a minute ago, on a device the test lists. `clock` is
+    the "now" that minute is counted back from; the real clock when None."""
+    recent = (now() if clock is None else clock) - 60
+    return {
+        "schema": 1,
+        "slot": slot,
+        "kind": KIND,
+        "device_id": device_id(n),
+        "name": name,
+        "runtime": runtime,
+        "owner": owner,
+        "evidence": dict(DEFAULT_TIME_LIMIT) if evidence is None else evidence,
+        "cwd": cwd,
+        "acquired_at": recent if acquired_at is None else acquired_at,
+        "renewed_at": recent if renewed_at is None else renewed_at,
+        "state": state,
+        "releasing_at": releasing_at,
+    }
+
+
+def contents_of(path):
+    """What a test compares before and after a command: a file's bytes (read even when its mode
+    forbids it, the mode put back), a directory's entry names, or None when nothing is there."""
+    path = Path(path)
+    if not os.path.lexists(str(path)):
+        return None
+    if path.is_dir():
+        return ("directory", sorted(os.listdir(str(path))))
+    mode = stat.S_IMODE(os.stat(str(path)).st_mode)
+    if mode & stat.S_IRUSR:
+        return path.read_bytes()
+    os.chmod(str(path), mode | stat.S_IRUSR)
+    try:
+        return path.read_bytes()
+    finally:
+        os.chmod(str(path), mode)
+
+
+def lines_naming(text, number):
+    """The lines of `text` holding `number` as a whole word."""
+    pattern = re.compile(r"(?<!\w)(?<!\d\.)%d(?!\w|\.\d)" % number)
+    return [line for line in text.splitlines() if pattern.search(line)]
+
+
+class LeaseTestCase(unittest.TestCase):
+    """A fresh scratch directory per test. The state directory is not created until a test
+    seeds a store, so every command also meets a missing one (ST1)."""
+
+    def setUp(self):
+        self.scratch = Path(os.path.realpath(tempfile.mkdtemp(prefix="lease-")))
+        self.addCleanup(shutil.rmtree, str(self.scratch), True)
+        self.home = self.scratch / "home"
+        self.home.mkdir()
+        self.work = self.scratch / "work"
+        self.work.mkdir()
+        self.spec_path = self.scratch / "pool.json"
+        self.state_dir = self.scratch / "state"
+        self.store_path = self.state_dir / "leases.json"
+        self.lock_path = self.state_dir / "leases.lock"
+        self.cache_path = self.state_dir / "listing.json"
+        self.fake = FakeXcrun(self.scratch)
+        self.ps = FakePs(self.scratch)
+        self.seams = {}
+
+    # MARK: Given
+
+    def given_spec(self, rows, default_runtime=RUNTIME, path=None):
+        target = self.spec_path if path is None else Path(path)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(
+            json.dumps({"schema": 1, "default_runtime": default_runtime, "devices": list(rows)}),
+            encoding="utf-8",
+        )
+        return target
+
+    def given_devices(self, *devices):
+        self.fake.set_devices(list(devices))
+
+    def given_store(self, *leases):
+        self.state_dir.mkdir(parents=True, exist_ok=True)
+        self.store_path.write_text(
+            json.dumps({"schema": 1, "leases": list(leases)}, indent=2), encoding="utf-8")
+
+    def given_clock(self, seconds):
+        """Every command this test runs takes `seconds` as now (the clock seam)."""
+        self.seams[CLOCK_SEAM] = str(seconds)
+
+    def given_shutdown_limit(self, seconds):
+        """Every `release` this test runs gives a shutdown `seconds` before going on."""
+        self.seams[SHUTDOWN_LIMIT_SEAM] = str(seconds)
+
+    def given_retry_wait(self, seconds):
+        """A `simctl list` that exits non-zero is followed by a wait of `seconds`, not 2 (the
+        retry-wait seam)."""
+        self.seams[RETRY_WAIT_SEAM] = str(seconds)
+
+    def given_real_retry_wait(self):
+        """The retry wait is the command's own 2 seconds."""
+        self.seams.pop(RETRY_WAIT_SEAM, None)
+
+    def given_list_limit(self, seconds):
+        """A `simctl list` still running after `seconds`, not 60, is given up (the list-limit seam)."""
+        self.seams[LIST_LIMIT_SEAM] = str(seconds)
+
+    def given_bytes(self, path, data):
+        """`path` holds exactly `data`, its parent directories made. Returns the path."""
+        target = Path(path)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(data)
+        return target
+
+    def given_json(self, path, document):
+        return self.given_bytes(path, json.dumps(document).encode("utf-8"))
+
+    def given_cache(self, devices, fetched_at):
+        """listing.json in the state directory, in the Formats shape, holding the `simctl list -j`
+        document for `devices`. Returns the document."""
+        document = {"schema": 1, "fetched_at": fetched_at, "listing": simctl_listing(list(devices))}
+        self.given_json(self.cache_path, document)
+        return document
+
+    def given_listing_file(self, devices, name="supplied-listing.json"):
+        """A `simctl list -j` document for `devices` in a file under the scratch directory, for
+        `--listing`. Returns its path."""
+        return self.given_json(self.scratch / name, simctl_listing(list(devices)))
+
+    def given_unopenable(self, path):
+        """`path` exists but may not be opened: mode 000 until the test ends."""
+        os.chmod(str(path), 0)
+        self.addCleanup(os.chmod, str(path), 0o700)
+
+    def given_live_owner(self, started=STARTED):
+        """The test process is a live pid the command may signal; `ps` reports `started` for it.
+        Returns the pid."""
+        pid = os.getpid()
+        self.ps.set_start(pid, started)
+        return pid
+
+    def given_folder(self, *parts):
+        folder = self.work.joinpath(*parts)
+        folder.mkdir(parents=True, exist_ok=True)
+        return folder
+
+    # MARK: When
+
+    def env(self, **variables):
+        """scratch_env, the fake `ps` and the fake `xcrun` first on PATH, ROBOLEASE_STATE_DIR under
+        the scratch directory; a variable given as None is removed."""
+        env = self.ps.env_for(self.fake.env_for(scratch_env(self.home, CLEARED)))
+        env["ROBOLEASE_STATE_DIR"] = str(self.state_dir)
+        env.update(self.seams)
+        for name, value in variables.items():
+            if value is None:
+                env.pop(name, None)
+            else:
+                env[name] = value
+        return env
+
+    def robolease(self, *args, env=None, cwd=None):
+        return subprocess.run(
+            [str(ROBOLEASE)] + list(args),
+            cwd=str(self.work if cwd is None else cwd),
+            env=self.env() if env is None else env,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=TIMEOUT,
+        )
+
+    def start_robolease(self, *args, env=None):
+        """Started, not waited for; killed at cleanup if still running."""
+        process = subprocess.Popen(
+            [str(ROBOLEASE)] + list(args),
+            cwd=str(self.work),
+            env=self.env() if env is None else env,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        self.addCleanup(self._stop, process)
+        return process
+
+    @staticmethod
+    def _stop(process):
+        if process.poll() is None:
+            process.kill()
+            process.communicate()
+        for stream in (process.stdout, process.stderr):
+            if stream is not None and not stream.closed:
+                stream.close()
+
+    def run_with_open_stdin(self, *args):
+        """Runs with standard input an open pipe that never sends and is never closed while the
+        command runs (LS2). Returns (exit code, stdout) or fails the test if it does not exit."""
+        with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
+            process = subprocess.Popen(
+                [str(ROBOLEASE)] + list(args),
+                cwd=str(self.work),
+                env=self.env(),
+                stdin=subprocess.PIPE,
+                stdout=out,
+                stderr=err,
+            )
+            try:
+                code = process.wait(timeout=30)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait()
+                code = None
+            finally:
+                process.stdin.close()
+            if code is None:
+                self.fail("still running after 30 s with standard input open and silent")
+            out.seek(0)
+            return code, out.read().decode("utf-8")
+
+    def robolease_with_stdin(self, stdin, *args):
+        """Runs with standard input the file descriptor `stdin`, or with descriptor 0 closed in
+        the child when `stdin` is None."""
+        return subprocess.run(
+            [str(ROBOLEASE)] + list(args),
+            cwd=str(self.work),
+            env=self.env(),
+            stdin=subprocess.DEVNULL if stdin is None else stdin,
+            preexec_fn=(lambda: os.close(0)) if stdin is None else None,
+            capture_output=True,
+            text=True,
+            timeout=TIMEOUT,
+        )
+
+    def robolease_with_input(self, data, *args):
+        """Runs with `data` on standard input, which is then closed."""
+        return subprocess.run(
+            [str(ROBOLEASE)] + list(args),
+            cwd=str(self.work),
+            env=self.env(),
+            input=data,
+            capture_output=True,
+            text=True,
+            timeout=TIMEOUT,
+        )
+
+    def acquire(self, owner, *args, env=None, cwd=None):
+        return self.robolease("acquire", "--owner", owner, "--spec", str(self.spec_path), *args,
+                              env=env, cwd=cwd)
+
+    def release(self, owner, *args, env=None):
+        return self.robolease("release", "--owner", owner, "--spec", str(self.spec_path), *args,
+                              env=env)
+
+    def start_release(self, owner, *args):
+        return self.start_robolease("release", "--owner", owner, "--spec", str(self.spec_path), *args)
+
+    def status(self, *args, env=None):
+        return self.robolease("status", "--spec", str(self.spec_path), *args, env=env)
+
+    def status_json(self, env=None):
+        """(result, the parsed object or None when stdout is empty)."""
+        result = self.status("--json", env=env)
+        parsed = json.loads(result.stdout) if result.stdout.strip() else None
+        return result, parsed
+
+    # MARK: Then
+
+    def stored(self, path=None):
+        """The store's whole JSON document, or None when there is no store file."""
+        target = self.store_path if path is None else Path(path)
+        if not target.exists():
+            return None
+        return json.loads(target.read_text(encoding="utf-8"))
+
+    def stored_leases(self):
+        document = self.stored()
+        return [] if document is None else document["leases"]
+
+    def store_snapshot(self):
+        """Bytes, inode and modification time: equal before and after means not rewritten."""
+        info = os.stat(str(self.store_path))
+        return self.store_path.read_bytes(), info.st_ino, info.st_mtime_ns
+
+    def stored_lease_of(self, owner):
+        """The one stored lease `owner` holds, or None."""
+        held = [entry for entry in self.stored_leases() if entry.get("owner") == owner]
+        self.assertLessEqual(len(held), 1, self.stored_leases())
+        return held[0] if held else None
+
+    def cached(self):
+        """The listing cache's whole JSON document, or None when there is no cache file."""
+        if not self.cache_path.is_file():
+            return None
+        return json.loads(self.cache_path.read_text(encoding="utf-8"))
+
+    def list_calls(self):
+        """How many `simctl list` calls the fake received."""
+        return len(self.fake.calls_of("list"))
+
+    def shutdowns(self):
+        """The device ids of every `simctl shutdown` the fake received, oldest first."""
+        return [call["argv"][2] for call in self.fake.calls_of("shutdown")]
+
+    def printed_lease(self, result):
+        """The one line of JSON `acquire` printed, parsed."""
+        self.assertTrue(result.stdout.endswith("\n") and result.stdout.count("\n") == 1,
+                        "stdout is not exactly one line: %r" % (result.stdout,))
+        return json.loads(result.stdout)
+
+    def assertUnreadableStateError(self, result, path, before):
+        """D14's error: exit 5, the file's path on standard error, no traceback, and the file
+        as `contents_of` saw it before the command."""
+        self.assertEqual(5, result.returncode, result.stderr)
+        self.assertIn(str(path), result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
+        self.assertEqual(before, contents_of(path))
+
+    def assertIsNow(self, value, before, after):
+        """Whole seconds since the epoch, taken during the call."""
+        self.assertIs(int, type(value), value)
+        self.assertTrue(before <= value <= after + 1, "%r not within [%r, %r]" % (value, before, after + 1))
+
+
+def reaped_by_slot(status):
+    """`status --json`'s `reaped`, ordered by slot: the brief does not order it."""
+    return sorted(status["reaped"], key=lambda entry: entry.get("slot", 0))
+
+
+def slot_entry(status, slot):
+    """The `status --json` entry for `slot`."""
+    entries = [entry for entry in status["slots"] if entry.get("slot") == slot]
+    return entries[0] if len(entries) == 1 else None

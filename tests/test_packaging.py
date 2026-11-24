@@ -1,5 +1,4 @@
 """Packaging and agent instructions: what an installer and a cold-start agent read first."""
-import os
 import re
 import shutil
 import subprocess
@@ -7,8 +6,9 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from tests.support import CLEARED, scratch_env
+
 ROOT = Path(__file__).resolve().parent.parent
-CLEARED = None
 
 # The workflow tool's name and its hook's path, assembled so this file does not contain them.
 TOOL_WORD = "robo" + "wright"
@@ -32,23 +32,6 @@ BARE_PYTHON = r"(?<!/usr/bin/)\bpython" + "3" + r"\b"
 
 def read(relpath):
     return (ROOT / relpath).read_text(encoding="utf-8")
-
-
-def scratch_env(home, denylist):
-    """A minimal environment: scratch HOME, system paths only, no inherited git or python state."""
-    env = {
-        "HOME": str(home),
-        "PATH": "/usr/bin:/bin:/usr/sbin:/sbin",
-        "LANG": "en_US.UTF-8",
-        "GIT_CONFIG_NOSYSTEM": "1",
-        "PYTHONDONTWRITEBYTECODE": "1",
-    }
-    tmp = os.environ.get("TMPDIR")
-    if tmp:
-        env["TMPDIR"] = tmp
-    if denylist is not CLEARED:
-        env["ROBOLEASE_DENYLIST"] = str(denylist)
-    return env
 
 
 # MARK: - pyproject.toml, and where the version lives
@@ -80,6 +63,16 @@ class PyProject(unittest.TestCase):
     def test_reads_the_version_from_the_package(self):
         """pyproject.toml takes the version from robolease.__version__ — two copies would drift"""
         self.assertRegex(self.text, r'attr\s*=\s*"robolease\.__version__"')
+
+    def test_lists_every_package_directory__in_the_setuptools_packages(self):
+        """every directory under robolease/ holding an __init__.py is in `packages` — an install leaves an unlisted one out while the bin/ shims hide it"""
+        declaration = re.search(r'(?m)^packages\s*=\s*\[([^\]]*)\]', self.text)
+        self.assertIsNotNone(declaration, "no `packages = [...]` in pyproject.toml")
+        listed = set(re.findall(r'"([^"]+)"', declaration.group(1)))
+        on_disk = {".".join(init.parent.relative_to(ROOT).parts)
+                   for init in (ROOT / "robolease").rglob("__init__.py")}
+
+        self.assertEqual(set(), on_disk - listed)
 
 
 class VersionLivesInOnePlace(unittest.TestCase):

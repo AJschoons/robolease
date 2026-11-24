@@ -14,7 +14,7 @@ robolease = "robolease.cli:main"
 robolease-admin = "robolease.admin:main"
 
 [tool.setuptools]
-packages = ["robolease"]
+packages = ["robolease", "robolease.drivers"]
 
 [tool.setuptools.dynamic]
 version = {attr = "robolease.__version__"}

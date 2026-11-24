@@ -10,10 +10,11 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from tests.support import CLEARED, scratch_env
+
 ROOT = Path(__file__).resolve().parent.parent
 PYTHON = "/usr/bin/python3"
 CHECK = ROOT / "tools" / "check_personal_details.py"
-CLEARED = None
 
 # Fixtures, assembled from parts.
 MAC_HOMES = "/Us" + "ers/"
@@ -28,23 +29,6 @@ QUOKKA = "Quo" + "kka Labs"
 
 AUTHOR = ("Test Author", "author" + AT + "example.com")
 COMMITTER = ("Test Committer", "committer" + AT + "example.com")
-
-
-def scratch_env(home, denylist):
-    """A minimal environment: scratch HOME, system paths only, no inherited git or python state."""
-    env = {
-        "HOME": str(home),
-        "PATH": "/usr/bin:/bin:/usr/sbin:/sbin",
-        "LANG": "en_US.UTF-8",
-        "GIT_CONFIG_NOSYSTEM": "1",
-        "PYTHONDONTWRITEBYTECODE": "1",
-    }
-    tmp = os.environ.get("TMPDIR")
-    if tmp:
-        env["TMPDIR"] = tmp
-    if denylist is not CLEARED:
-        env["ROBOLEASE_DENYLIST"] = str(denylist)
-    return env
 
 
 class ScratchRepo:

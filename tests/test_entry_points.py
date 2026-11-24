@@ -2,7 +2,6 @@
 import contextlib
 import importlib
 import io
-import os
 import shutil
 import subprocess
 import sys
@@ -11,9 +10,10 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from tests.support import CLEARED, scratch_env
+
 ROOT = Path(__file__).resolve().parent.parent
 PYTHON = "/usr/bin/python3"
-CLEARED = None
 
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
@@ -47,23 +47,6 @@ MODULES = (
     ("robolease.cli", "robolease 0.0.0\n", "usage: robolease "),
     ("robolease.admin", "robolease-admin 0.0.0\n", "usage: robolease-admin "),
 )
-
-
-def scratch_env(home, denylist):
-    """A minimal environment: scratch HOME, system paths only, no inherited git or python state."""
-    env = {
-        "HOME": str(home),
-        "PATH": "/usr/bin:/bin:/usr/sbin:/sbin",
-        "LANG": "en_US.UTF-8",
-        "GIT_CONFIG_NOSYSTEM": "1",
-        "PYTHONDONTWRITEBYTECODE": "1",
-    }
-    tmp = os.environ.get("TMPDIR")
-    if tmp:
-        env["TMPDIR"] = tmp
-    if denylist is not CLEARED:
-        env["ROBOLEASE_DENYLIST"] = str(denylist)
-    return env
 
 
 def first_line(text):

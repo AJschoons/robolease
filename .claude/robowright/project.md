@@ -7,7 +7,7 @@ with every checkout. Fourteen sections, fixed order; a section that does not app
 This file is the maintainer's development workflow. Nothing the tool ships — the package, the docs,
 the skill, the adapter — reads it or names Robowright.
 
-Commands in §2 to §5 verified on 2026-11-22 at d35ec5e1c7ee66c6f9733ff544c1f924f027209e. A row that
+Commands in §2 to §5 verified on 2026-11-23 at 5520e9a. A row that
 names a unit is written by that unit and does not exist before it; that unit's change re-verifies
 the row and updates this line. Learning-topics list: none.
 
@@ -82,6 +82,13 @@ adds its row:
 | Personal-details check | `/usr/bin/python3 -m unittest tests.test_check_personal_details` | `robolease-000-bootstrap` |
 | Runner | `/usr/bin/python3 -m unittest tests.test_runner` | `robolease-000-bootstrap` |
 | Packaging and instructions | `/usr/bin/python3 -m unittest tests.test_packaging` | `robolease-000-bootstrap` |
+| Verbs at the entry point | `/usr/bin/python3 -m unittest tests.test_cli_verbs` | `robolease-001-ios-lease` |
+| `acquire` | `/usr/bin/python3 -m unittest tests.test_acquire` | `robolease-001-ios-lease` |
+| `status` | `/usr/bin/python3 -m unittest tests.test_status` | `robolease-001-ios-lease` |
+| Reaping | `/usr/bin/python3 -m unittest tests.test_reaping` | `robolease-001-ios-lease` |
+| `release` | `/usr/bin/python3 -m unittest tests.test_release` | `robolease-001-ios-lease` |
+| Listing sources | `/usr/bin/python3 -m unittest tests.test_listing` | `robolease-001-ios-lease` |
+| Unreadable state | `/usr/bin/python3 -m unittest tests.test_state_errors` | `robolease-001-ios-lease` |
 | Personal-details check, whole tree | `/usr/bin/python3 tools/check_personal_details.py`; the runner also runs it with `--commits main..HEAD` | `robolease-000-bootstrap` |
 
 - **Verdict lines**: `Ran N tests in …` then `OK`, or `FAILED (failures=F, errors=E)`; exit code

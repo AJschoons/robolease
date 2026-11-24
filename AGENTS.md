@@ -17,11 +17,36 @@ These are the rules for changing it.
 | Path | What it is |
 |---|---|
 | `robolease/` | The package. `cli.py` is the `robolease` command, `admin.py` is `robolease-admin` |
+| `robolease/broker.py` | Pool membership, selection, reaping and the lease rules; knows no platform |
+| `robolease/liveness.py` | Whether a lease's owner pid is provably gone, from `kill(pid, 0)` and `ps -o lstart=` |
+| `robolease/spec.py` | Reads and validates the pool spec |
+| `robolease/store.py` | The lease store and its lock |
+| `robolease/listing.py` | Where the device listing comes from: `--listing`, a live fetch, or the listing cache |
+| `robolease/files.py` | Reading and replacing the JSON files, and the one error, exit 5, for a file that cannot be read or is malformed |
+| `robolease/exits.py` | The exit codes every command shares |
+| `robolease/drivers/` | One module per device kind; `ios_simulator.py` reads `xcrun simctl list -j` and runs `simctl shutdown` |
 | `bin/` | Shims that run either command from a checkout with no install |
 | `tools/check_personal_details.py` | The personal-details check |
 | `tests/` | `unittest` suites, `test_*.py`, and the runner `tests/run.sh` |
+| `tests/support.py` | `scratch_env`, the environment every suite's subprocess runs in |
+| `tests/fake_xcrun.py` | The fake `xcrun` the lease suites put on `PATH`, and `FakeXcrun`, which drives it |
+| `tests/fake_ps.py` | The fake `ps` the lease suites put on `PATH`, and `FakePs`, which sets the start time it reports for a pid |
+| `tests/lease_harness.py` | `LeaseTestCase`: a scratch directory per test, with a fake `xcrun` and a fake `ps`, and `given_spec`, `given_store` and `given_cache` to write a spec, a store and a listing cache into it |
 
 The version lives in `robolease/__init__.py` and nowhere else; `pyproject.toml` reads it from there.
+A new package directory under `robolease/` is added to `packages` in `pyproject.toml`.
+
+The pool spec is a JSON file: `--spec`, else `ROBOLEASE_SPEC`, else `~/.config/robolease/pool.json`.
+For example:
+
+```json
+{"schema": 1, "default_runtime": "iOS 27.2",
+ "devices": [{"slot": 1, "kind": "ios-simulator", "name": "Example Sim 1", "model": "iPhone 17 Pro", "runtime": "iOS 27.2"}]}
+```
+
+A listed device belongs to the pool only when it is available and its name, its model and its
+runtime each equal a row's `name`, `model` and `runtime`. Every row needs `kind`, and
+`ios-simulator` is the only kind. `slot` is a positive integer, unique in the file.
 
 ## Tests
 
