@@ -4,8 +4,9 @@
 Run as `ps -o lstart= -p <pid>`, it prints the start time the test set for that pid and exits 0,
 either as fixed text or, like the real `ps`, rendered in the local time its `TZ` gives; or it
 prints nothing and exits 1, as the real `ps` does for a pid it cannot report. It appends
-every call to `calls.jsonl` in the directory `FAKE_PS_DIR` names. The suites' sandbox may refuse
-the real `ps`, so `FakePs.bin_dir` goes first on `PATH`.
+every call to `calls.jsonl` in the directory `FAKE_PS_DIR` names. A test may switch on a default
+start time, printed for any pid it set nothing for; off, such a pid cannot be reported. The
+suites' sandbox may refuse the real `ps`, so `FakePs.bin_dir` goes first on `PATH`.
 """
 import json
 import os
@@ -17,6 +18,7 @@ CONTROL_VARIABLE = "FAKE_PS_DIR"
 CALLS = "calls.jsonl"
 STARTS = "starts"
 STARTED_AT = "started-at"
+DEFAULT_START = "default-start"
 LSTART_FORM = "%a %b %e %H:%M:%S %Y"
 
 
@@ -43,6 +45,10 @@ def answer(control, argv):
     if started_at.exists():
         seconds = int(started_at.read_text(encoding="utf-8"))
         sys.stdout.write(time.strftime(LSTART_FORM, time.localtime(seconds)) + "\n")
+        return 0
+    default = control / DEFAULT_START
+    if default.exists():
+        sys.stdout.write(default.read_text(encoding="utf-8") + "\n")
         return 0
     return 1
 
@@ -75,6 +81,11 @@ class FakePs:
     def set_started_at(self, pid, seconds):
         """`ps` prints `pid`'s start, `seconds` since the epoch, in the caller's local time."""
         (self.control / STARTED_AT / str(pid)).write_text(str(seconds), encoding="utf-8")
+
+    def set_default_start(self, text):
+        """`ps` prints `text` as the start time of every pid this test set nothing for, a
+        wrapper's own pid included. Off until called."""
+        (self.control / DEFAULT_START).write_text(text, encoding="utf-8")
 
     def set_unreadable(self, pid):
         """`ps` prints nothing for `pid` and exits 1: its start time cannot be read."""

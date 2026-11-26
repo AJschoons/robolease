@@ -1,13 +1,14 @@
 """`robolease`: the command for agent-safe verbs."""
 import argparse
+import collections
+import contextlib
 import json
 import os
 import re
 import sys
 import time
 
-from robolease import broker, exits, files, listing, liveness, spec, store
-from robolease._entry import run
+from robolease import _entry, broker, exits, files, listing, liveness, runner, spec, store
 from robolease.drivers import ios_simulator
 
 PROG = "robolease"
@@ -16,7 +17,8 @@ SUMMARY = """Lease simulators and devices to agents.
 verbs:
   acquire  lease a pool device to an owner and print the lease as one line of JSON
   status   show every slot in the pool and who holds it
-  release  give the owner's lease back and shut its device down"""
+  release  give the owner's leases back and shut their devices down
+  run      run a command with pool devices leased to it, given back when it ends"""
 
 OWNER_VARIABLE = "ROBOLEASE_OWNER"
 SPEC_VARIABLE = "ROBOLEASE_SPEC"
@@ -27,12 +29,35 @@ CLOCK_SEAM = "_ROBOLEASE_NOW"
 SHUTDOWN_TIMEOUT_SEAM = "_ROBOLEASE_SHUTDOWN_TIMEOUT"
 LIST_TIMEOUT_SEAM = "_ROBOLEASE_LIST_TIMEOUT"
 RETRY_WAIT_SEAM = "_ROBOLEASE_LIST_RETRY_WAIT"
+WAIT_POLL_SEAM = "_ROBOLEASE_WAIT_POLL"
+WAIT_POLL_SECONDS = 1
 CONVERGE_COMMAND = "robolease-admin converge"
-VERBS = ("acquire", "status", "release")
+VERBS = ("acquire", "status", "release", "run")
+DOUBLE_DASH = "--"
+RUN_OWNER_FORM = "run-%d"
+RUN_TIME_LIMIT_SECONDS = 600
+RENEWALS_PER_TIME_LIMIT = 3
+DEVICE_IDS_VARIABLE = "ROBOLEASE_DEVICE_IDS"
+DEVICE_ID_VARIABLE = "ROBOLEASE_DEVICE_ID"
+SLOTS_VARIABLE = "ROBOLEASE_SLOTS"
+
+
+Request = collections.namedtuple("Request", "owner devices spared_owner decide")
+Refused = collections.namedtuple("Refused", "status message is_exhausted")
 
 
 class UsageError(Exception):
     pass
+
+
+class Place:
+    """A request across its tries: its ticket once it has joined the queue, its leases once granted,
+    and the listing standard input gave it, which can be read only once."""
+
+    def __init__(self):
+        self.ticket = None
+        self.granted = None
+        self.listed = None
 
 
 class _Parser(argparse.ArgumentParser):
@@ -51,13 +76,21 @@ def _whole_number(least, most):
     return parse
 
 
+def _runtime(text):
+    """An argparse type: `text`, when it is in the runtime form."""
+    if not broker.is_runtime(text):
+        raise argparse.ArgumentTypeError("%r is not 1 to 64 characters from A-Z a-z 0-9 space . _ -" % text)
+    return text
+
+
 def _parser(verb):
     parser = _Parser(prog="%s %s" % (PROG, verb), add_help=False, allow_abbrev=False)
     parser.add_argument("--spec", metavar="PATH")
     parser.add_argument("--listing", metavar="PATH")
     if verb == "acquire":
         parser.add_argument("--owner")
-        parser.add_argument("--runtime")
+        parser.add_argument("--runtime", type=_runtime)
+        parser.add_argument("--wait", metavar="SECONDS", type=_whole_number(1, None))
         parser.add_argument("--cwd", metavar="PATH")
         parser.add_argument("--owner-pid", metavar="PID", type=_whole_number(0, broker.LARGEST_PID), default=0)
         parser.add_argument("--ttl", metavar="SECONDS", type=_whole_number(1, None),
@@ -65,6 +98,12 @@ def _parser(verb):
     elif verb == "release":
         parser.add_argument("--owner")
         parser.add_argument("--slot", metavar="N", type=_whole_number(1, None))
+        parser.add_argument("--no-shutdown", action="store_true")
+    elif verb == "run":
+        parser.add_argument("--devices", metavar="N", type=_whole_number(0, None), default=1)
+        parser.add_argument("--runtime", type=_runtime)
+        parser.add_argument("--wait", metavar="SECONDS", type=_whole_number(1, None))
+        parser.add_argument("--ttl", metavar="SECONDS", type=_whole_number(1, None), default=RUN_TIME_LIMIT_SECONDS)
         parser.add_argument("--no-shutdown", action="store_true")
     else:
         parser.add_argument("--json", action="store_true")
@@ -76,17 +115,19 @@ def main(argv=None):
     args = sys.argv[1:] if argv is None else list(argv)
     if args and args[0] in VERBS:
         return _run_verb(args[0], args[1:])
-    return run(PROG, SUMMARY, args)
+    return _entry.run(PROG, SUMMARY, args)
 
 
 def _run_verb(verb, args):
     parser = _parser(verb)
     try:
-        options = parser.parse_args(args)
+        options = parse_run_line(parser, args) if verb == "run" else parser.parse_args(args)
         if verb == "acquire":
             return acquire(options)
         if verb == "release":
             return release(options)
+        if verb == "run":
+            return run_command(options)
         return status(options)
     except UsageError as error:
         sys.stderr.write(parser.format_usage())
@@ -95,6 +136,8 @@ def _run_verb(verb, args):
     except files.Unreadable as error:
         sys.stderr.write("%s: cannot use %s. It is left as it was.\n" % (parser.prog, error))
         return exits.UNREADABLE_STATE
+    except runner.Interrupted as interrupted:
+        return runner.signalled_status(interrupted.number)
 
 
 def spec_path(flag):
@@ -120,14 +163,14 @@ def owner_of(options):
     return owner
 
 
-def evidence_of(options):
-    """Pid evidence when the owner pid's start time reads in the form the store accepts, else the
-    time limit (D18, D20)."""
-    if options.owner_pid > 0:
-        started = liveness.start_time(options.owner_pid)
+def evidence_of(pid, seconds):
+    """Pid evidence when the pid's start time reads in the form the store accepts, else a time
+    limit of `seconds`; pid 0 is no pid."""
+    if pid > 0:
+        started = liveness.start_time(pid)
         if started is not None and broker.is_start_time(started):
-            return broker.pid_evidence(options.owner_pid, started)
-    return broker.time_limit(options.ttl)
+            return broker.pid_evidence(pid, started)
+    return broker.time_limit(seconds)
 
 
 def seconds_from(seam, default):
@@ -159,54 +202,158 @@ def keep_if_new(listed, moment):
 
 def acquire(options):
     owner = owner_of(options)
-    pool_spec = spec.load(spec_path(options.spec))
+    cwd = os.getcwd() if options.cwd is None else os.path.abspath(options.cwd)
+    evidence = evidence_of(options.owner_pid, options.ttl)
+    signals = None if options.wait is None else runner.Signals()
+
+    def decide(pool_spec, slots, leases, ahead, moment):
+        outcome = broker.acquire(pool_spec, slots, leases, owner, options.runtime, evidence, cwd, moment, ahead)
+        if isinstance(outcome, broker.Granted) and signals is not None:
+            # Granted: a signal from here on cannot take the lease back, so it is let go.
+            signals.is_giving_back = True
+        return outcome
+    outcome = lease_for(options, signals, Request(owner, 1, owner, decide), Place())
+    if isinstance(outcome, Refused):
+        sys.stderr.write(outcome.message)
+        return outcome.status
+    print(json.dumps(outcome.lease))
+    return exits.OK
+
+
+def lease_for(options, signals, request, place):
+    """Tries `request` once; with --wait, again about once a poll while it is exhausted, until it is
+    granted, refused for another reason, or the seconds pass. Returns Granted or Refused. A ticket
+    it joined is removed on the way out, unless the store cannot be written; it then ages out."""
+    try:
+        outcome = None
+        try:
+            outcome = settle(options, signals, request, place)
+        finally:
+            # Any way out but a grant (a refusal or an exception) ends the wait: a signal now has
+            # nothing left to stop, so it is let go and cannot cut short the ticket's removal.
+            if not isinstance(outcome, broker.Granted) and signals is not None:
+                signals.is_giving_back = True
+        return outcome
+    finally:
+        if place.ticket is not None:
+            leave_queue(signals, place.ticket)
+
+
+def settle(options, signals, request, place):
+    began = time.monotonic()
+    while True:
+        outcome = try_once(options, signals, request, place)
+        if not isinstance(outcome, Refused) or not outcome.is_exhausted or place.ticket is None:
+            return outcome
+        left = options.wait - (time.monotonic() - began)
+        if left <= 0:
+            return outcome._replace(message=outcome.message + "Gave up after waiting %d seconds.\n" % options.wait)
+        time.sleep(min(seconds_from(WAIT_POLL_SEAM, WAIT_POLL_SECONDS), left))
+
+
+def try_once(options, signals, request, place):
+    """One try, reading the spec and the listing as a new command would. Under the lock it reaps,
+    keeps the place's ticket in the queue, and decides the request behind the tickets ahead of it.
+    An exhausted request joins the queue when it may wait: with --wait, for a runtime in the form."""
+    path = spec_path(options.spec)
+    pool_spec = spec.load(path)
     if pool_spec is None:
-        sys.stderr.write("No pool spec at %s.\n" % spec_path(options.spec))
-        return exits.NO_POOL
-    listed = listing_of(options, True)
+        return Refused(exits.NO_POOL, "No pool spec at %s.\n" % path, False)
+    if place.listed is None or options.listing != listing.STANDARD_INPUT:
+        place.listed = listing_of(options, True)
+    listed = place.listed
     slots = broker.resolve(pool_spec.rows, devices_of(listed))
     if not broker.pool_is_known(slots):
         if listed.is_new:
-            with store.locked(state_dir()):
+            with held(signals), store.locked(state_dir()):
                 keep_if_new(listed, now())
-        sys.stderr.write("No pool device found in the listing (listing source: %s).\n" % listing.NONE)
-        return exits.NO_POOL
-    cwd = os.getcwd() if options.cwd is None else os.path.abspath(options.cwd)
-    evidence = evidence_of(options)
-    with store.locked(state_dir()) as locked_store:
+        return Refused(exits.NO_POOL, "No pool device found in the listing (listing source: %s).\n"
+                       % listing.NONE, False)
+    wanted = pool_spec.default_runtime if options.runtime is None else options.runtime
+    may_wait = options.wait is not None and broker.is_runtime(wanted)
+    with held(signals), store.locked(state_dir()) as locked_store:
         moment = now()
         keep_if_new(listed, moment)
-        reaped = broker.reap(slots, locked_store.leases, moment, liveness.is_gone, owner)
-        outcome = broker.acquire(pool_spec, slots, locked_store.leases, owner, options.runtime,
-                                 evidence, cwd, moment)
-        if isinstance(outcome, broker.Granted) or reaped:
+        reaped, dropped = tidy(slots, locked_store, moment, request.spared_owner)
+        if place.ticket is not None:
+            rejoin(locked_store.waiters, place.ticket, moment)
+        ahead = broker.ahead_of(locked_store.waiters, None if place.ticket is None else place.ticket["ticket"])
+        outcome = request.decide(pool_spec, slots, locked_store.leases, ahead, moment)
+        if isinstance(outcome, broker.Granted):
+            place.granted = outcome.lease
+            if place.ticket is not None:
+                remove_ticket(locked_store.waiters, place.ticket)
+                place.ticket = None
+        elif isinstance(outcome, broker.Exhausted) and may_wait and place.ticket is None:
+            place.ticket = broker.new_ticket("%d-%s" % (os.getpid(), os.urandom(3).hex()), request.owner,
+                                             request.devices, wanted, moment)
+            locked_store.waiters.append(dict(place.ticket))
+        if isinstance(outcome, broker.Granted) or reaped or dropped or place.ticket is not None:
             locked_store.save()
         if isinstance(outcome, broker.Granted):
-            print(json.dumps(outcome.lease))
-            return exits.OK
-        if isinstance(outcome, broker.DefaultRuntimeAbsent):
-            sys.stderr.write("No pool device runs the default runtime '%s'. Run %s to create one.\n"
-                             % (outcome.runtime, CONVERGE_COMMAND))
-            return exits.NOTHING_LEASABLE
-        sys.stderr.write(exhausted_message(outcome.runtime, slots, locked_store.leases))
-        return exits.NOTHING_LEASABLE
+            return outcome
+        return Refused(exits.NOTHING_LEASABLE, refusal_message(outcome, slots, locked_store.leases),
+                       isinstance(outcome, broker.Exhausted))
 
 
-def exhausted_message(runtime, slots, leases):
-    lines = ["No free pool device for runtime '%s'. Every slot:" % runtime]
+def held(signals):
+    return contextlib.nullcontext() if signals is None else signals.held()
+
+
+def tidy(slots, locked_store, moment, spared_owner):
+    """What every command that opens the store does first: reap, and drop the tickets no waiter
+    polls. Returns the reaped entries and whether a ticket was dropped."""
+    reaped = broker.reap(slots, locked_store.leases, moment, liveness.is_gone, spared_owner)
+    return reaped, broker.drop_unpolled(locked_store.waiters, moment)
+
+
+def rejoin(waiters, ticket, moment):
+    """Stamps the place's ticket polled now, putting it back with its first `queued_at` when it was
+    dropped."""
+    stored = next((one for one in waiters if one["ticket"] == ticket["ticket"]), None)
+    if stored is None:
+        stored = dict(ticket)
+        waiters.append(stored)
+    stored["polled_at"] = moment
+
+
+def remove_ticket(waiters, ticket):
+    for one in [one for one in waiters if one["ticket"] == ticket["ticket"]]:
+        waiters.remove(one)
+
+
+def leave_queue(signals, ticket):
+    with held(signals), store.locked(state_dir()) as locked_store:
+        if any(one["ticket"] == ticket["ticket"] for one in locked_store.waiters):
+            remove_ticket(locked_store.waiters, ticket)
+            locked_store.save()
+
+
+def exhausted_message(outcome, slots, leases):
+    lines = ["Too few free pool devices for runtime '%s'. Every slot:" % outcome.runtime]
+    lines.extend(slot_lines(slots, leases))
+    if outcome.ahead:
+        lines.append("%d queued request(s) ahead of this one wait for these devices; %s status lists them."
+                     % (outcome.ahead, PROG))
+    return "\n".join(lines) + "\n"
+
+
+def slot_lines(slots, leases):
+    """One line per spec row: its slot, name, runtime, and state or holder."""
+    lines = []
     for slot in slots:
         state = broker.state_of(slot, leases)
         if state == broker.LEASED:
             lease = broker.lease_of(slot, leases)
             state = "held by %s (%s)" % (lease["owner"], broker.folder_of(lease["cwd"]))
         lines.append("  slot %d  %s  %s  %s" % (slot.row.slot, slot.row.name, slot.row.runtime, state))
-    return "\n".join(lines) + "\n"
+    return lines
 
 
 def release(options):
-    """Marks the caller's lease releasing, shuts its device down outside the lock, then removes
-    the lease: no one can be granted the device while it is shutting down. With no pool known
-    it still releases what the store records."""
+    """Marks the caller's leases releasing, shuts their devices down outside the lock, then removes
+    them: no one can be granted a device while it is shutting down. With no pool known it still
+    releases what the store records."""
     owner = owner_of(options)
     pool_spec = spec.load(spec_path(options.spec))
     listed = listing.NO_LISTING if pool_spec is None else listing_of(options, True)
@@ -214,23 +361,153 @@ def release(options):
     with store.locked(state_dir()) as locked_store:
         moment = now()
         keep_if_new(listed, moment)
-        reaped = broker.reap(slots, locked_store.leases, moment, liveness.is_gone, owner)
-        lease = broker.held_lease(locked_store.leases, owner, options.slot)
-        if lease is not None and options.no_shutdown:
-            locked_store.leases.remove(lease)
-        elif lease is not None:
-            lease.update(state=broker.RELEASING, releasing_at=moment)
-        if lease is not None or reaped:
+        reaped, dropped = tidy(slots, locked_store, moment, owner)
+        chosen = broker.held_leases(locked_store.leases, owner, options.slot)
+        mark_given_back(locked_store.leases, chosen, options.no_shutdown, moment)
+        if chosen or reaped or dropped:
             locked_store.save()
-    if lease is None or options.no_shutdown:
-        return exits.OK
-    ios_simulator.shut_down(lease["device_id"],
-                            seconds_from(SHUTDOWN_TIMEOUT_SEAM, ios_simulator.SHUTDOWN_TIMEOUT_SECONDS))
-    with store.locked(state_dir()) as locked_store:
-        if lease in locked_store.leases:
-            locked_store.leases.remove(lease)
-            locked_store.save()
+    if not options.no_shutdown:
+        shut_down_in_turn(chosen)
     return exits.OK
+
+
+def mark_given_back(leases, chosen, is_without_shutdown, moment):
+    """Removes `chosen` from `leases` when there is to be no shutdown, else marks them releasing.
+    The caller holds the store's lock."""
+    for lease in chosen:
+        if is_without_shutdown:
+            leases.remove(lease)
+        else:
+            lease.update(state=broker.RELEASING, releasing_at=moment)
+
+
+def shut_down_in_turn(chosen):
+    """Shuts down each releasing lease's device in slot order, outside the lock. After each, under
+    the lock, that lease is removed and the ones still to shut down are stamped releasing now, so
+    a slow shutdown does not get a later one reaped as abandoned."""
+    for index, lease in enumerate(chosen):
+        ios_simulator.shut_down(lease["device_id"],
+                                seconds_from(SHUTDOWN_TIMEOUT_SEAM, ios_simulator.SHUTDOWN_TIMEOUT_SECONDS))
+        with store.locked(state_dir()) as locked_store:
+            moment = now()
+            stored = releasing_copies(locked_store.leases, chosen[index:])
+            if stored[0] is not None:
+                locked_store.leases.remove(stored[0])
+            for later in stored[1:]:
+                if later is not None:
+                    later["releasing_at"] = moment
+            if any(copy is not None for copy in stored):
+                locked_store.save()
+
+
+def releasing_copies(leases, wanted):
+    """For each of `wanted`, its releasing copy in `leases`, or None when it is gone."""
+    return [next((lease for lease in leases
+                  if lease["state"] == broker.RELEASING and broker.is_same_grant(lease, one)), None)
+            for one in wanted]
+
+
+def parse_run_line(parser, args):
+    """`run`'s options, with `command` the arguments after the first `--`, passed on untouched."""
+    if DOUBLE_DASH not in args:
+        raise UsageError("a command is required after %s" % DOUBLE_DASH)
+    cut = args.index(DOUBLE_DASH)
+    options = parser.parse_args(args[:cut])
+    options.command = args[cut + 1:]
+    if not options.command:
+        raise UsageError("a command is required after %s" % DOUBLE_DASH)
+    if options.listing == listing.STANDARD_INPUT:
+        raise UsageError("--listing - is not taken by run: standard input is the command's")
+    return options
+
+
+def run_command(options):
+    """Leases the devices, runs the command with them, and gives back every lease it was granted
+    however the command ends. A signal before the command starts ends the run as 128 + N."""
+    signals = runner.Signals()
+    try:
+        if options.devices == 0:
+            return runner.run(signals, options.command, environment_with(None), None, None, PROG)
+        return run_with_devices(signals, options)
+    except runner.Interrupted as interrupted:
+        return runner.signalled_status(interrupted.number)
+
+
+def run_with_devices(signals, options):
+    owner = RUN_OWNER_FORM % os.getpid()
+    evidence = evidence_of(os.getpid(), options.ttl)
+    place = Place()
+
+    def decide(pool_spec, slots, leases, ahead, moment):
+        return broker.grant(pool_spec, slots, leases, owner, options.devices, options.runtime,
+                            evidence, os.getcwd(), moment, ahead)
+    try:
+        outcome = lease_for(options, signals, Request(owner, options.devices, None, decide), place)
+        if isinstance(outcome, Refused):
+            sys.stderr.write(outcome.message)
+            return outcome.status
+        renew_every = None if evidence["type"] == broker.PID_EVIDENCE else options.ttl / RENEWALS_PER_TIME_LIMIT
+        return runner.run(signals, options.command, environment_with(place.granted),
+                          lambda: renew(place.granted), renew_every, PROG)
+    finally:
+        if place.granted is not None:
+            signals.is_giving_back = True
+            give_back(place.granted, options.no_shutdown)
+
+
+def refusal_message(outcome, slots, leases):
+    if isinstance(outcome, broker.DefaultRuntimeAbsent):
+        return ("No pool device runs the default runtime '%s'. Run %s to create one.\n"
+                % (outcome.runtime, CONVERGE_COMMAND))
+    if isinstance(outcome, broker.Unmeetable):
+        header = "The pool has %d device(s) for runtime '%s'; more were asked for." % (outcome.leasable, outcome.runtime)
+        return "\n".join([header] + slot_lines(slots, leases)) + "\n"
+    return exhausted_message(outcome, slots, leases)
+
+
+def environment_with(granted):
+    """The wrapper's environment for the command: the three device variables for `granted`, in
+    slot order, or none of them when `granted` is None."""
+    env = dict(os.environ)
+    for name in (DEVICE_IDS_VARIABLE, DEVICE_ID_VARIABLE, SLOTS_VARIABLE):
+        env.pop(name, None)
+    if granted:
+        env[DEVICE_IDS_VARIABLE] = ",".join(lease["device_id"] for lease in granted)
+        env[DEVICE_ID_VARIABLE] = granted[0]["device_id"]
+        env[SLOTS_VARIABLE] = ",".join(str(lease["slot"]) for lease in granted)
+    return env
+
+
+def renew(granted):
+    """Sets `renewed_at` to now on the run's own leases still held. A store that cannot be used is
+    a line on standard error: the command runs on."""
+    try:
+        with store.locked(state_dir()) as locked_store:
+            held = [lease for lease in locked_store.leases if lease["state"] == broker.HELD
+                    and any(broker.is_same_grant(lease, one) for one in granted)]
+            for lease in held:
+                lease["renewed_at"] = now()
+            if held:
+                locked_store.save()
+    except files.Unreadable as error:
+        sys.stderr.write("%s run: could not renew: %s\n" % (PROG, error))
+
+
+def give_back(granted, is_without_shutdown):
+    """Gives back the run's own leases as `release` does. A failure is a line on standard error and
+    never changes the run's exit status."""
+    try:
+        with store.locked(state_dir()) as locked_store:
+            chosen = sorted((lease for lease in locked_store.leases if lease["state"] == broker.HELD
+                             and any(broker.is_same_grant(lease, one) for one in granted)),
+                            key=lambda lease: lease["slot"])
+            mark_given_back(locked_store.leases, chosen, is_without_shutdown, now())
+            if chosen:
+                locked_store.save()
+        if not is_without_shutdown:
+            shut_down_in_turn(chosen)
+    except files.Unreadable as error:
+        sys.stderr.write("%s run: could not give back its leases: %s\n" % (PROG, error))
 
 
 def status(options):
@@ -238,7 +515,7 @@ def status(options):
     pool_spec = spec.load(path)
     if pool_spec is None:
         if options.json:
-            print(json.dumps(broker.report([], [], listing.NONE, [])))
+            print(json.dumps(broker.report([], [], listing.NONE, [], [])))
         else:
             print("No pool spec at %s." % path)
         return exits.NO_POOL
@@ -247,12 +524,13 @@ def status(options):
     with store.locked(state_dir()) as locked_store:
         moment = now()
         keep_if_new(listed, moment)
-        reaped = broker.reap(slots, locked_store.leases, moment, liveness.is_gone, None)
-        if reaped:
+        reaped, dropped = tidy(slots, locked_store, moment, None)
+        if reaped or dropped:
             locked_store.save()
         leases = list(locked_store.leases)
+        waiters = list(locked_store.waiters)
     is_known = broker.pool_is_known(slots)
-    report = broker.report(slots, leases, listed.source if is_known else listing.NONE, reaped)
+    report = broker.report(slots, leases, listed.source if is_known else listing.NONE, reaped, waiters)
     print(json.dumps(report) if options.json else status_text(report))
     return exits.OK if is_known else exits.NO_POOL
 
@@ -263,6 +541,9 @@ def status_text(report):
     lines = [status_line(entry) for entry in report["slots"]]
     lines.extend("  reaped slot %d (%s): %s" % (entry["slot"], entry["owner"], entry["reason"])
                  for entry in report["reaped"])
+    lines.extend("  waiting: %s for %d device(s) on runtime '%s', queued at %d"
+                 % (entry["owner"], entry["devices"], entry["runtime"], entry["queued_at"])
+                 for entry in report["waiting"])
     free = sum(1 for entry in report["slots"] if entry["state"] == broker.FREE)
     lines.append("")
     lines.append("%d of %d slots free" % (free, len(report["slots"])))

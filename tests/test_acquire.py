@@ -158,7 +158,7 @@ class Locations(LeaseTestCase):
         result = self.acquire(OWNER, env=self.env(ROBOLEASE_STATE_DIR=None))
 
         self.assertEqual(0, result.returncode, result.stderr)
-        self.assertEqual({"schema": 1, "leases": [self.printed_lease(result)]},
+        self.assertEqual({"schema": 1, "leases": [self.printed_lease(result)], "waiters": []},
                          self.stored(self.home_state / "leases.json"))
 
     def test_creates_the_directory_its_lock_and_its_store__when_the_state_directory_is_missing(self):
@@ -170,7 +170,7 @@ class Locations(LeaseTestCase):
 
         self.assertEqual(0, result.returncode, result.stderr)
         self.assertTrue((state_dir / "leases.lock").is_file())
-        self.assertEqual({"schema": 1, "leases": [self.printed_lease(result)]},
+        self.assertEqual({"schema": 1, "leases": [self.printed_lease(result)], "waiters": []},
                          self.stored(state_dir / "leases.json"))
 
 
@@ -253,7 +253,7 @@ class Grant(LeaseTestCase):
         self.given_devices(sim("Example Sim 1", 1))
 
     def test_prints_one_line_of_lease_json_and_stores_the_same_object__for_a_free_slot(self):
-        """exit 0, the D5 lease on one line, and `{"schema": 1, "leases": [that lease]}` on disk — a caller parses the line and the next command reads the file"""
+        """exit 0, the D5 lease on one line, and `{"schema": 1, "leases": [that lease], "waiters": []}` on disk — a caller parses the line and the next command reads the file"""
         app = self.given_folder("app")
         before = now()
 
@@ -271,7 +271,7 @@ class Grant(LeaseTestCase):
             "acquired_at": printed.get("acquired_at"), "renewed_at": printed.get("renewed_at"),
             "state": "held", "releasing_at": None,
         }, printed)
-        self.assertEqual({"schema": 1, "leases": [printed]}, self.stored())
+        self.assertEqual({"schema": 1, "leases": [printed], "waiters": []}, self.stored())
 
     def test_records_the_process_working_folder__when_no_cwd_is_given(self):
         """with no `--cwd` the lease's cwd is the folder the command ran in — the folder shown to other callers would be wrong"""
@@ -382,6 +382,21 @@ class DefaultRuntimeNotInPool(LeaseTestCase):
         self.assertIn("ios 26.5", result.stderr.lower())
         self.assertIn("robolease-admin converge", result.stderr)
         self.assertEqual([], self.stored_leases())
+
+
+class RuntimeNoSlotCanServe(LeaseTestCase):
+
+    def test_exits_3_listing_the_runtimes_missing_slot__when_its_only_row_is_missing(self):
+        """the refusal still lists every slot with its state, so the caller sees why the runtime cannot be served"""
+        self.given_spec([row(1, "Example Sim 1"), row(2, "Example Sim 2", runtime="iOS 26.5")])
+        self.given_devices(sim("Example Sim 1", 1))
+
+        result = self.acquire(OWNER, "--runtime", "iOS 26.5")
+
+        self.assertEqual((3, ""), (result.returncode, result.stdout))
+        lines = lines_naming(result.stderr, 2)
+        self.assertEqual(1, len(lines), result.stderr)
+        self.assertIn("missing", lines[0].lower())
 
 
 class Selection(LeaseTestCase):

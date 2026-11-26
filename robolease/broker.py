@@ -8,6 +8,7 @@ import re
 from robolease.files import is_integer
 
 LEASE_SCHEMA = 1
+TICKET_SCHEMA = 1
 REPORT_SCHEMA = 1
 DEFAULT_TIME_LIMIT_SECONDS = 43200
 
@@ -23,21 +24,26 @@ TIME_LIMIT_EVIDENCE = "ttl"
 LARGEST_PID = 2 ** 31 - 1  # pid_t is a signed 32-bit integer
 LEASE_TEXTS = ("kind", "device_id", "name", "runtime", "owner", "cwd")
 LEASE_INTEGERS = ("schema", "slot", "acquired_at", "renewed_at")
+GRANT_IDENTITY = ("slot", "device_id", "owner", "acquired_at")
 
 VANISHED = "vanished"
 OWNER_GONE = "owner-gone"
 EXPIRED = "expired"
 RELEASE_ABANDONED = "release-abandoned"
 RELEASE_ABANDONED_AFTER_SECONDS = 120
+TICKET_KEPT_UNPOLLED_SECONDS = 30
 
 OWNER_FORM = re.compile(r"[A-Za-z0-9._:-]{1,128}")
 STARTED_FORM = re.compile(r"[A-Za-z0-9 :]{1,64}")  # what `ps -o lstart=` prints in the C locale
+RUNTIME_FORM = re.compile(r"[A-Za-z0-9 ._-]{1,64}")
+TICKET_FORM = re.compile(r"[A-Za-z0-9-]{1,64}")
 UNSAFE_IN_FOLDER = re.compile(r"[^A-Za-z0-9._-]")
 UNREADABLE_FOLDER = "?"
 
 Slot = collections.namedtuple("Slot", "row matches is_ambiguous")
 Granted = collections.namedtuple("Granted", "lease")
-Exhausted = collections.namedtuple("Exhausted", "runtime")
+Exhausted = collections.namedtuple("Exhausted", "runtime ahead")
+Unmeetable = collections.namedtuple("Unmeetable", "runtime leasable")
 DefaultRuntimeAbsent = collections.namedtuple("DefaultRuntimeAbsent", "runtime")
 
 
@@ -136,6 +142,47 @@ def is_evidence(value):
     return value.get("type") == TIME_LIMIT_EVIDENCE and is_integer(seconds) and seconds >= 1
 
 
+def is_runtime(text):
+    return RUNTIME_FORM.fullmatch(text) is not None
+
+
+def is_ticket(value):
+    """Whether a stored ticket has the version-1 shape: every field present, with its type and form."""
+    if not isinstance(value, dict) or not all(is_integer(value.get(field))
+                                              for field in ("schema", "devices", "queued_at", "polled_at")):
+        return False
+    if not all(isinstance(value.get(field), str) for field in ("ticket", "owner", "runtime")):
+        return False
+    return (value["schema"] == TICKET_SCHEMA and TICKET_FORM.fullmatch(value["ticket"]) is not None
+            and is_owner(value["owner"]) and is_runtime(value["runtime"]) and value["devices"] >= 1
+            and value["queued_at"] >= 0 and value["polled_at"] >= 0)
+
+
+def new_ticket(value, owner, devices, runtime, now):
+    return {"schema": TICKET_SCHEMA, "ticket": value, "owner": owner, "devices": devices,
+            "runtime": runtime, "queued_at": now, "polled_at": now}
+
+
+def queue_order(waiters):
+    return sorted(waiters, key=lambda ticket: (ticket["queued_at"], ticket["ticket"]))
+
+
+def drop_unpolled(waiters, now):
+    """Drops from `waiters` every ticket not polled for more than
+    `TICKET_KEPT_UNPOLLED_SECONDS`; whether any went."""
+    unpolled = [ticket for ticket in waiters if now - ticket["polled_at"] > TICKET_KEPT_UNPOLLED_SECONDS]
+    for ticket in unpolled:
+        waiters.remove(ticket)
+    return bool(unpolled)
+
+
+def ahead_of(waiters, value):
+    """The tickets ahead of the one whose `ticket` is `value`: every ticket, for a request with none."""
+    queue = queue_order(waiters)
+    values = [ticket["ticket"] for ticket in queue]
+    return queue[:values.index(value)] if value in values else queue
+
+
 def reap(slots, leases, now, owner_is_gone, spared_owner):
     """Drops from `leases` every lease for the first reason that applies, in the order vanished,
     owner gone, expired; a releasing lease only as vanished or abandoned. `owner_is_gone(pid,
@@ -166,36 +213,89 @@ def reason_to_reap(lease, slots, now, owner_is_gone, spared_owner):
     return EXPIRED if now - lease["renewed_at"] > evidence["seconds"] else None
 
 
-def acquire(spec, slots, leases, owner, runtime, evidence, cwd, now):
+def acquire(spec, slots, leases, owner, runtime, evidence, cwd, now, ahead):
     """Grants `owner` a slot, adding its lease to `leases`. `runtime` is None for a bare acquire.
-    A holder asking for another runtime moves: its old lease is removed only once a new one is
-    granted. Returns Granted, Exhausted, or DefaultRuntimeAbsent."""
+    An owner holding several acts on its lowest-slot held lease whose runtime matches; that
+    renewal is never refused by the queue. A holder asking for another runtime moves: its
+    lowest-slot held lease is removed only once a new one is granted. A new slot is never one the
+    tickets `ahead` speak for. Returns Granted, Exhausted, Unmeetable, or DefaultRuntimeAbsent."""
     wanted = spec.default_runtime if runtime is None else runtime
-    held = held_lease(leases, owner, None)
-    if held is not None and (runtime is None or wanted.lower() in held["runtime"].lower()):
-        held.update(renewed_at=now, evidence=evidence, cwd=cwd)
-        return Granted(held)
-    if runtime is None and not any(device.runtime == spec.default_runtime
-                                   for slot in slots for device in slot.matches):
+    held = held_leases(leases, owner, None)
+    matching = [lease for lease in held if runtime is None or _carries(lease["runtime"], wanted)]
+    if matching:
+        matching[0].update(renewed_at=now, evidence=evidence, cwd=cwd)
+        return Granted(matching[0])
+    if runtime is None and not lists_default_runtime(spec, slots):
         return DefaultRuntimeAbsent(spec.default_runtime)
-    candidates = [slot for slot in slots
-                  if state_of(slot, leases) == FREE and wanted.lower() in slot.row.runtime.lower()]
+    if not leasable(slots, wanted):
+        return Unmeetable(wanted, 0)
+    candidates = free_in_choice_order(slots, leases, wanted, ahead)
     if not candidates:
-        return Exhausted(wanted)
-    chosen = min(candidates, key=lambda slot: (not device_of(slot).booted, slot.row.slot))
-    lease = new_lease(chosen, owner, evidence, cwd, now)
-    if held is not None:
-        leases.remove(held)
+        return Exhausted(wanted, blocking_count(slots, wanted, ahead))
+    lease = new_lease(candidates[0], owner, evidence, cwd, now)
+    if held:
+        leases.remove(held[0])
     leases.append(lease)
     return Granted(lease)
 
 
-def held_lease(leases, owner, slot):
-    """`owner`'s held lease, on `slot` when it is not None."""
-    for lease in leases:
-        if lease["owner"] == owner and lease["state"] == HELD and slot in (None, lease["slot"]):
-            return lease
-    return None
+def grant(spec, slots, leases, owner, count, runtime, evidence, cwd, now, ahead):
+    """Grants `owner` `count` new leases, all or none, adding them to `leases`; it never renews or
+    reuses one `owner` already holds, and never takes a slot the tickets `ahead` speak for.
+    Returns Granted with the leases in slot order, Exhausted, Unmeetable when the pool could never
+    give `count`, or DefaultRuntimeAbsent."""
+    wanted = spec.default_runtime if runtime is None else runtime
+    if runtime is None and not lists_default_runtime(spec, slots):
+        return DefaultRuntimeAbsent(spec.default_runtime)
+    if count > len(leasable(slots, wanted)):
+        return Unmeetable(wanted, len(leasable(slots, wanted)))
+    candidates = free_in_choice_order(slots, leases, wanted, ahead)
+    if len(candidates) < count:
+        return Exhausted(wanted, blocking_count(slots, wanted, ahead))
+    granted = sorted((new_lease(slot, owner, evidence, cwd, now) for slot in candidates[:count]),
+                     key=lambda lease: lease["slot"])
+    leases.extend(granted)
+    return Granted(granted)
+
+
+def lists_default_runtime(spec, slots):
+    return any(device.runtime == spec.default_runtime for slot in slots for device in slot.matches)
+
+
+def leasable(slots, wanted):
+    """Slots with one device of their own whose runtime contains `wanted`, held or free."""
+    return [slot for slot in slots if device_of(slot) is not None and _carries(slot.row.runtime, wanted)]
+
+
+def free_in_choice_order(slots, leases, wanted, ahead):
+    """Free slots whose runtime contains `wanted` and no ticket `ahead` wants, a booted device
+    first, then the lowest slot."""
+    candidates = [slot for slot in slots
+                  if state_of(slot, leases) == FREE and _carries(slot.row.runtime, wanted)
+                  and not any(_carries(slot.row.runtime, ticket["runtime"]) for ticket in ahead)]
+    return sorted(candidates, key=lambda slot: (not device_of(slot).booted, slot.row.slot))
+
+
+def blocking_count(slots, wanted, ahead):
+    """How many tickets `ahead` want a slot that a request for `wanted` could have."""
+    return sum(1 for ticket in ahead
+               if any(_carries(slot.row.runtime, ticket["runtime"]) for slot in leasable(slots, wanted)))
+
+
+def _carries(runtime, wanted):
+    return wanted.lower() in runtime.lower()
+
+
+def held_leases(leases, owner, slot):
+    """`owner`'s held leases in slot order, only the one on `slot` when it is not None."""
+    return sorted((lease for lease in leases
+                   if lease["owner"] == owner and lease["state"] == HELD and slot in (None, lease["slot"])),
+                  key=lambda lease: lease["slot"])
+
+
+def is_same_grant(lease, other):
+    """Whether two copies of a lease record the same grant, whatever renewal or release changed."""
+    return all(lease[field] == other[field] for field in GRANT_IDENTITY)
 
 
 def new_lease(slot, owner, evidence, cwd, now):
@@ -216,10 +316,12 @@ def new_lease(slot, owner, evidence, cwd, now):
     }
 
 
-def report(slots, leases, source, reaped):
+def report(slots, leases, source, reaped, waiters):
     """The `status --json` object."""
     return {"schema": REPORT_SCHEMA, "source": source,
-            "slots": [slot_entry(slot, leases) for slot in slots], "reaped": reaped}
+            "slots": [slot_entry(slot, leases) for slot in slots], "reaped": reaped,
+            "waiting": [{field: ticket[field] for field in ("owner", "devices", "runtime", "queued_at")}
+                        for ticket in queue_order(waiters)]}
 
 
 def slot_entry(slot, leases):

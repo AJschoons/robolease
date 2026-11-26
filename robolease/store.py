@@ -12,16 +12,17 @@ LOCK_NAME = "leases.lock"
 
 
 class Store:
-    def __init__(self, state_dir, leases):
+    def __init__(self, state_dir, leases, waiters):
         self.state_dir = state_dir
         self.leases = leases
+        self.waiters = waiters
 
     @property
     def path(self):
         return os.path.join(self.state_dir, STORE_NAME)
 
     def save(self):
-        files.replace_whole(self.path, {"schema": SCHEMA, "leases": self.leases})
+        files.replace_whole(self.path, {"schema": SCHEMA, "leases": self.leases, "waiters": self.waiters})
 
 
 @contextlib.contextmanager
@@ -36,15 +37,16 @@ def locked(state_dir):
     with lock_file as lock:
         fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
         try:
-            yield Store(state_dir, _read(os.path.join(state_dir, STORE_NAME)))
+            yield Store(state_dir, *_read(os.path.join(state_dir, STORE_NAME)))
         finally:
             fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
 
 
 def _read(path):
+    """The store's leases and tickets; a missing `waiters` key is an empty queue."""
     document = files.read_object(path)
     if document is None:
-        return []
+        return [], []
     if not files.has_schema(document, SCHEMA) or not isinstance(document.get("leases"), list):
         raise files.Unreadable(path, "not a version %d lease store" % SCHEMA)
     leases = document["leases"]
@@ -52,10 +54,12 @@ def _read(path):
         raise files.Unreadable(path, "holds a lease that is not the version %d shape" % broker.LEASE_SCHEMA)
     if _has_repeat(lease["slot"] for lease in leases):
         raise files.Unreadable(path, "holds more than one lease on a slot")
-    # A releasing lease beside its owner's held one is a pair `acquire` writes itself (Q26).
-    if _has_repeat(lease["owner"] for lease in leases if lease["state"] == broker.HELD):
-        raise files.Unreadable(path, "holds more than one held lease for an owner")
-    return leases
+    waiters = document.get("waiters", [])
+    if not isinstance(waiters, list) or not all(broker.is_ticket(ticket) for ticket in waiters):
+        raise files.Unreadable(path, "holds a queue that is not the version %d shape" % broker.TICKET_SCHEMA)
+    if _has_repeat(ticket["ticket"] for ticket in waiters):
+        raise files.Unreadable(path, "holds more than one ticket with one value")
+    return leases, waiters
 
 
 def _has_repeat(values):

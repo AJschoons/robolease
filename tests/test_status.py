@@ -13,7 +13,7 @@ from tests.lease_harness import (
     pid_evidence, row, sim, slot_entry, time_limit,
 )
 
-STATUS_KEYS = {"schema", "source", "slots", "reaped"}
+STATUS_KEYS = {"schema", "source", "slots", "reaped", "waiting"}
 
 
 def missing_slot(slot, name, runtime="iOS 27.2", model="iPhone 17 Pro"):
@@ -40,8 +40,8 @@ class TwoRowPool(LeaseTestCase):
 
 class StatusJsonShape(TwoRowPool):
 
-    def test_prints_exactly_schema_source_slots_and_reaped_and_exits_0__when_the_pool_is_known(self):
-        """`status --json` is `{"schema": 1, "source": "simctl", "slots": [...], "reaped": []}` and exit 0 — a key added or renamed breaks every reader"""
+    def test_prints_exactly_schema_source_slots_reaped_and_waiting_and_exits_0__when_the_pool_is_known(self):
+        """`status --json` is `{"schema": 1, "source": "simctl", "slots": [...], "reaped": [], "waiting": []}` and exit 0 — a key added or renamed breaks every reader"""
         result, status = self.status_json()
 
         self.assertEqual(0, result.returncode, result.stderr)
@@ -183,7 +183,7 @@ class StatusWithNoPool(TwoRowPool):
         result, status = self.status_json()
 
         self.assertEqual(4, result.returncode)
-        self.assertEqual({"schema": 1, "source": "none", "reaped": [],
+        self.assertEqual({"schema": 1, "source": "none", "reaped": [], "waiting": [],
                           "slots": [missing_slot(1, "Example Sim 1"), missing_slot(2, "Example Sim 2")]},
                          status)
 
@@ -194,7 +194,7 @@ class StatusWithNoPool(TwoRowPool):
         result, status = self.status_json()
 
         self.assertEqual(4, result.returncode)
-        self.assertEqual({"schema": 1, "source": "none", "reaped": [],
+        self.assertEqual({"schema": 1, "source": "none", "reaped": [], "waiting": [],
                           "slots": [missing_slot(1, "Example Sim 1"), missing_slot(2, "Example Sim 2")]},
                          status)
 
@@ -203,7 +203,7 @@ class StatusWithNoPool(TwoRowPool):
         result = self.robolease("status", "--json", "--spec", str(self.scratch / "absent.json"))
 
         self.assertEqual(4, result.returncode)
-        self.assertEqual({"schema": 1, "source": "none", "slots": [], "reaped": []}, parsed(result))
+        self.assertEqual({"schema": 1, "source": "none", "slots": [], "reaped": [], "waiting": []}, parsed(result))
 
     def test_exits_4__for_text_status_when_the_listing_command_fails(self):
         """text `status` with no pool is exit 4, as JSON is — scripts check the code, whichever form they asked for"""

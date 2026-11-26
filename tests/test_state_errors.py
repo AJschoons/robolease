@@ -223,8 +223,8 @@ class StoreOutsideItsShape(StatePool):
 
 
 class DuplicateLeases(StatePool):
-    """Formats "At most one lease per owner and one per
-    slot"; "Dropped on purpose" "AQ17: hand-edited stores, now D14's error"."""
+    """Formats "one per slot"; "Dropped on purpose" "AQ17: hand-edited stores, now D14's error".
+    An owner may hold several leases: `tests/test_several_leases.py`."""
 
     def test_exits_5_naming_the_store_and_leaves_it__when_two_owners_hold_slot_1(self):
         """two held leases on one slot are exit 5 — status would show one and hide the other (Formats "one per slot"; AQ17; D14)"""
@@ -244,16 +244,6 @@ class DuplicateLeases(StatePool):
         before = contents_of(self.store_path)
 
         result = self.status("--json")
-
-        self.assertRefusedWithNothingPrinted(result, self.store_path, before)
-
-    def test_exits_5_grants_nothing_and_leaves_the_store__for_acquire_when_its_owner_holds_two_slots(self):
-        """a caller holding two slots is exit 5 and no lease — acquire would return the first as its lease and keep the second (Formats "one per owner"; AQ17; D14)"""
-        self.given_store(lease(1, "Example Sim 1", 1, owner=OWNER, clock=CLOCK),
-                         lease(2, "Example Sim 2", 2, owner=OWNER, clock=CLOCK))
-        before = contents_of(self.store_path)
-
-        result = self.acquire(OWNER)
 
         self.assertRefusedWithNothingPrinted(result, self.store_path, before)
 

@@ -7,7 +7,7 @@ with every checkout. Fourteen sections, fixed order; a section that does not app
 This file is the maintainer's development workflow. Nothing the tool ships — the package, the docs,
 the skill, the adapter — reads it or names Robowright.
 
-Commands in §2 to §5 verified on 2026-11-23 at 5520e9a. A row that
+Commands in §2 to §5 verified on 2026-11-24 at cf98436. A row that
 names a unit is written by that unit and does not exist before it; that unit's change re-verifies
 the row and updates this line. Learning-topics list: none.
 
@@ -89,6 +89,23 @@ adds its row:
 | `release` | `/usr/bin/python3 -m unittest tests.test_release` | `robolease-001-ios-lease` |
 | Listing sources | `/usr/bin/python3 -m unittest tests.test_listing` | `robolease-001-ios-lease` |
 | Unreadable state | `/usr/bin/python3 -m unittest tests.test_state_errors` | `robolease-001-ios-lease` |
+| `run`'s line | `/usr/bin/python3 -m unittest tests.test_run_usage` | `robolease-002-run-wrapper` |
+| Unwritable state | `/usr/bin/python3 -m unittest tests.test_unwritable_state` | `robolease-002-run-wrapper` |
+| Several leases per owner | `/usr/bin/python3 -m unittest tests.test_several_leases` | `robolease-002-run-wrapper` |
+| `run`: the grant | `/usr/bin/python3 -m unittest tests.test_run_grant` | `robolease-002-run-wrapper` |
+| `run`: the command's environment | `/usr/bin/python3 -m unittest tests.test_run_environment` | `robolease-002-run-wrapper` |
+| `run`: exit status and giving back | `/usr/bin/python3 -m unittest tests.test_run_exit` | `robolease-002-run-wrapper` |
+| `run`: signals and a killed wrapper | `/usr/bin/python3 -m unittest tests.test_run_signals` | `robolease-002-run-wrapper` |
+| `run`: renewal | `/usr/bin/python3 -m unittest tests.test_run_renewal` | `robolease-002-run-wrapper` |
+| `--wait`'s line and what never waits | `/usr/bin/python3 -m unittest tests.test_wait_usage` | `robolease-002-run-wrapper` |
+| The wanted runtime's form | `/usr/bin/python3 -m unittest tests.test_runtime_form` | `robolease-002-run-wrapper` |
+| Waiting that ends in a grant | `/usr/bin/python3 -m unittest tests.test_wait_grant` | `robolease-002-run-wrapper` |
+| Waiting that times out | `/usr/bin/python3 -m unittest tests.test_wait_timeout` | `robolease-002-run-wrapper` |
+| First come, first served | `/usr/bin/python3 -m unittest tests.test_queue_order` | `robolease-002-run-wrapper` |
+| Dead, dropped and re-added tickets | `/usr/bin/python3 -m unittest tests.test_ticket_aging` | `robolease-002-run-wrapper` |
+| A signalled waiter | `/usr/bin/python3 -m unittest tests.test_wait_signals` | `robolease-002-run-wrapper` |
+| The queue in the store | `/usr/bin/python3 -m unittest tests.test_ticket_store` | `robolease-002-run-wrapper` |
+| `status` shows the queue | `/usr/bin/python3 -m unittest tests.test_status_waiting` | `robolease-002-run-wrapper` |
 | Personal-details check, whole tree | `/usr/bin/python3 tools/check_personal_details.py`; the runner also runs it with `--commits main..HEAD` | `robolease-000-bootstrap` |
 
 - **Verdict lines**: `Ran N tests in …` then `OK`, or `FAILED (failures=F, errors=E)`; exit code

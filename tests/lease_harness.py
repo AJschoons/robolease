@@ -3,6 +3,7 @@ fake `ps`, and `bin/robolease` run against them as a subprocess with `tests.supp
 
 Not a suite: `tests/run.sh` runs `tests/test_*.py` only.
 """
+import fcntl
 import json
 import os
 import re
@@ -42,6 +43,22 @@ RESTARTED = "Mon Nov 23 09:00:00 2026"
 # Listing sources. The seams are not documented flags or variables ("All units").
 RETRY_WAIT_SEAM = "_ROBOLEASE_LIST_RETRY_WAIT"
 LIST_LIMIT_SEAM = "_ROBOLEASE_LIST_TIMEOUT"
+
+# `robolease run`: the command it is handed, the launcher that fixes its pid first, and how long a
+# test waits on one observable step of a run before failing.
+PYTHON = "/usr/bin/python3"
+PROBE = ROOT / "tests" / "run_probe.py"
+LAUNCHER = ROOT / "tests" / "run_launcher.py"
+RUN_STEP_TIMEOUT = 30
+POLL_SECONDS = 0.02
+DEVICE_VARIABLES = ("ROBOLEASE_DEVICE_IDS", "ROBOLEASE_DEVICE_ID", "ROBOLEASE_SLOTS")
+
+# `--wait`: the seam for the seconds between a waiter's tries (1 when unset), the interval the
+# waiting suites use instead, and a ticket's shape as the store holds it (D17, Formats).
+WAIT_POLL_SEAM = "_ROBOLEASE_WAIT_POLL"
+QUICK_POLL = 0.1
+TICKET_KEYS = {"schema", "ticket", "owner", "devices", "runtime", "queued_at", "polled_at"}
+TICKET_FORM = re.compile(r"[A-Za-z0-9-]{1,64}")
 
 
 def device_id(n):
@@ -95,6 +112,63 @@ def lease(slot, name, n, owner=OTHER_OWNER, runtime=RUNTIME, cwd="/Users/you/wor
         "state": state,
         "releasing_at": releasing_at,
     }
+
+
+def run_owner(pid):
+    """The owner a run's leases carry: `run-<the wrapper's pid>` (D7)."""
+    return "run-%d" % pid
+
+
+def ticket(name, owner, devices=1, runtime=RUNTIME, queued_at=CLOCK, polled_at=CLOCK):
+    """One stored ticket in the Formats shape (D17): a place in the queue, `name` its `ticket`
+    value. With no waiter behind it, it stays only while `polled_at` is 30 seconds old or less."""
+    return {"schema": 1, "ticket": name, "owner": owner, "devices": devices, "runtime": runtime,
+            "queued_at": queued_at, "polled_at": polled_at}
+
+
+def waiting_entry(entry):
+    """What `status --json` lists under `waiting` for a stored ticket (D20)."""
+    return {"owner": entry["owner"], "devices": entry["devices"], "runtime": entry["runtime"],
+            "queued_at": entry["queued_at"]}
+
+
+class Probe:
+    """`tests/run_probe.py` as a run's command, with the directory it reports into."""
+
+    def __init__(self, directory):
+        self.directory = Path(directory)
+        self.directory.mkdir(parents=True)
+
+    def command(self, *options):
+        """The argument list after `--`: the probe, its report directory, then `options`."""
+        return [PYTHON, str(PROBE), str(self.directory)] + list(options)
+
+    def has_started(self):
+        return (self.directory / "report.json").exists()
+
+    def report(self):
+        """What the probe saw when it started, or None when it never started."""
+        path = self.directory / "report.json"
+        if not path.exists():
+            return None
+        return json.loads(path.read_text(encoding="utf-8"))
+
+    def device_variables(self):
+        """The three device variables as the probe saw them; None for one it did not have."""
+        env = self.report()["env"]
+        return {name: env.get(name) for name in DEVICE_VARIABLES}
+
+    def signals(self):
+        """The signal numbers the probe received, oldest first."""
+        path = self.directory / "signals"
+        if not path.exists():
+            return []
+        return [int(line) for line in path.read_text(encoding="utf-8").split()]
+
+    def let_go(self):
+        """A probe given `--wait` ends now."""
+        if self.directory.exists():
+            (self.directory / "go").write_text("", encoding="utf-8")
 
 
 def contents_of(path):
@@ -155,10 +229,14 @@ class LeaseTestCase(unittest.TestCase):
     def given_devices(self, *devices):
         self.fake.set_devices(list(devices))
 
-    def given_store(self, *leases):
+    def given_store(self, *leases, waiters=None):
+        """The store holding `leases`, and `waiters` as its queue. With `waiters` None the file has
+        no `waiters` key (D17: absent reads as empty)."""
+        document = {"schema": 1, "leases": list(leases)}
+        if waiters is not None:
+            document["waiters"] = list(waiters)
         self.state_dir.mkdir(parents=True, exist_ok=True)
-        self.store_path.write_text(
-            json.dumps({"schema": 1, "leases": list(leases)}, indent=2), encoding="utf-8")
+        self.store_path.write_text(json.dumps(document, indent=2), encoding="utf-8")
 
     def given_clock(self, seconds):
         """Every command this test runs takes `seconds` as now (the clock seam)."""
@@ -176,6 +254,15 @@ class LeaseTestCase(unittest.TestCase):
     def given_real_retry_wait(self):
         """The retry wait is the command's own 2 seconds."""
         self.seams.pop(RETRY_WAIT_SEAM, None)
+
+    def given_wait_poll(self, seconds):
+        """A waiter this test starts tries again every `seconds`, not every second (the
+        wait-poll seam)."""
+        self.seams[WAIT_POLL_SEAM] = str(seconds)
+
+    def given_real_wait_poll(self):
+        """A waiter tries again at the command's own rate, about once a second (D16)."""
+        self.seams.pop(WAIT_POLL_SEAM, None)
 
     def given_list_limit(self, seconds):
         """A `simctl list` still running after `seconds`, not 60, is given up (the list-limit seam)."""
@@ -203,6 +290,28 @@ class LeaseTestCase(unittest.TestCase):
         `--listing`. Returns its path."""
         return self.given_json(self.scratch / name, simctl_listing(list(devices)))
 
+    def replace_listing_file(self, path, devices):
+        """Replaces the `--listing` file at `path` whole, so a command reading it meanwhile sees
+        the old document or the new one, never a part."""
+        partial = Path(str(path) + ".partial")
+        partial.write_text(json.dumps(simctl_listing(list(devices))), encoding="utf-8")
+        os.replace(str(partial), str(path))
+
+    def edit_under_lock(self, path, change):
+        """Applies `change` to the JSON document at `path` (the store or the listing cache) and
+        replaces the file whole, holding the store's lock as every command does: a command running
+        meanwhile neither loses the edit nor sees half of it."""
+        with open(str(self.lock_path), "a") as lock:
+            fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+            try:
+                document = json.loads(Path(path).read_text(encoding="utf-8"))
+                change(document)
+                partial = Path(str(path) + ".test-edit")
+                partial.write_text(json.dumps(document), encoding="utf-8")
+                os.replace(str(partial), str(path))
+            finally:
+                fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
+
     def given_unopenable(self, path):
         """`path` exists but may not be opened: mode 000 until the test ends."""
         os.chmod(str(path), 0)
@@ -220,6 +329,28 @@ class LeaseTestCase(unittest.TestCase):
         folder.mkdir(parents=True, exist_ok=True)
         return folder
 
+    def given_probe(self, name="probe"):
+        """A probe to hand to `run`, let go at cleanup so none outlives the test."""
+        probe = Probe(self.scratch / name)
+        self.addCleanup(probe.let_go)
+        return probe
+
+    def given_never_started_command(self, name="started"):
+        """An argument list after `--` that, if it ever runs, creates a marker file. Returns
+        (the list, the marker's path)."""
+        marker = self.scratch / name
+        return ["sh", "-c", ': > "$1"', "sh", str(marker)], marker
+
+    def given_wrapper_start_readable(self, started=STARTED):
+        """The fake `ps` reports `started` for every pid the test set nothing for, so a wrapper
+        reads its own start time. Unset, a wrapper's start time is unreadable."""
+        self.ps.set_default_start(started)
+
+    def given_unwritable(self, directory):
+        """`directory` may be read and entered but not written, until the test ends."""
+        os.chmod(str(directory), 0o555)
+        self.addCleanup(os.chmod, str(directory), 0o755)
+
     # MARK: When
 
     def env(self, **variables):
@@ -234,6 +365,10 @@ class LeaseTestCase(unittest.TestCase):
             else:
                 env[name] = value
         return env
+
+    def env_at(self, seconds):
+        """`env()` with now pinned to `seconds` for that one command (the clock seam)."""
+        return self.env(**{CLOCK_SEAM: str(seconds)})
 
     def robolease(self, *args, env=None, cwd=None):
         return subprocess.run(
@@ -320,6 +455,141 @@ class LeaseTestCase(unittest.TestCase):
             timeout=TIMEOUT,
         )
 
+    def robolease_run(self, *args, env=None, cwd=None, input=None):
+        """`robolease run --spec <the scratch spec> <args>`, waited for. Standard input is empty,
+        or `input` then closed."""
+        return subprocess.run(
+            [str(ROBOLEASE), "run", "--spec", str(self.spec_path)] + list(args),
+            cwd=str(self.work if cwd is None else cwd),
+            env=self.env() if env is None else env,
+            stdin=subprocess.DEVNULL if input is None else None,
+            input=input,
+            capture_output=True,
+            text=True,
+            timeout=TIMEOUT,
+        )
+
+    def _start_in_background(self, argv, env, cwd):
+        """Started with standard output and error going to files under the scratch directory, not
+        pipes: a command that outlives a killed wrapper would hold a pipe open. Killed at cleanup
+        if still running."""
+        self.started_runs = getattr(self, "started_runs", 0) + 1
+        out_path = self.scratch / ("run-%d.out" % self.started_runs)
+        err_path = self.scratch / ("run-%d.err" % self.started_runs)
+        with open(str(out_path), "w") as out, open(str(err_path), "w") as err:
+            process = subprocess.Popen(argv, cwd=str(cwd), env=env, stdin=subprocess.DEVNULL, stdout=out,
+                                       stderr=err)
+        process.stdout_path = out_path
+        process.stderr_path = err_path
+        self.addCleanup(self._kill_if_running, process)
+        return process
+
+    @staticmethod
+    def _kill_if_running(process):
+        if process.poll() is None:
+            process.kill()
+            process.wait()
+
+    def start_robolease_run(self, *args, env=None, cwd=None):
+        """`robolease run --spec <the scratch spec> <args>`, started and not waited for; its pid is
+        the wrapper's. `process.stderr_path` holds its standard error."""
+        return self._start_in_background([str(ROBOLEASE), "run", "--spec", str(self.spec_path)] + list(args),
+                                         self.env() if env is None else env, self.work if cwd is None else cwd)
+
+    def launch_robolease_run(self, *args, env=None):
+        """`robolease run --spec <the scratch spec> <args>` through the launcher: the process,
+        whose pid is the wrapper's to be, waits until `let_launched_run_go`. Killed at cleanup
+        if still running."""
+        self.launch_go = self.scratch / "launch-go"
+        pid_file = self.scratch / "launch-pid"
+        process = self._start_in_background(
+            [PYTHON, str(LAUNCHER), str(pid_file), str(self.launch_go), str(ROBOLEASE), "run",
+             "--spec", str(self.spec_path)] + list(args),
+            self.env() if env is None else env, self.work)
+        self.wait_until(pid_file.exists, "the launcher to write its pid")
+        self.assertEqual(process.pid, int(pid_file.read_text(encoding="utf-8")))
+        return process
+
+    def start_acquire(self, owner, *args, env=None):
+        """`robolease acquire --owner <owner> --spec <the scratch spec> <args>`, started and not
+        waited for, its output going to files as a started run's does (`output_of`). Killed at
+        cleanup if still running."""
+        return self._start_in_background(
+            [str(ROBOLEASE), "acquire", "--owner", owner, "--spec", str(self.spec_path)] + list(args),
+            self.env() if env is None else env, self.work)
+
+    @staticmethod
+    def output_of(process):
+        """(standard output, standard error) of a process started in the background."""
+        return (process.stdout_path.read_text(encoding="utf-8"),
+                process.stderr_path.read_text(encoding="utf-8"))
+
+    def wait_until_queued(self, process, owner):
+        """`owner`'s ticket, once the store holds one. Fails at once if the waiter has exited
+        without joining the queue."""
+        def is_queued():
+            if self.stored_tickets_of(owner):
+                return True
+            if process.poll() is not None:
+                self.fail("the waiter exited %d before joining the queue" % process.returncode)
+            return False
+        self.wait_until(is_queued, "%s to join the queue" % owner)
+        return self.stored_tickets_of(owner)[0]
+
+    def wait_until_polled_after(self, owner, seconds):
+        """`owner`'s ticket, once its `polled_at` is later than `seconds`."""
+        def is_polled():
+            held = self.stored_tickets_of(owner)
+            return bool(held) and held[0]["polled_at"] > seconds
+        self.wait_until(is_polled, "%s to poll after %d" % (owner, seconds))
+        return self.stored_tickets_of(owner)[0]
+
+    def let_launched_run_go(self):
+        self.launch_go.write_text("", encoding="utf-8")
+
+    def wait_until(self, predicate, what, timeout=RUN_STEP_TIMEOUT):
+        """Polls `predicate` until it is true; fails the test naming `what` after `timeout`."""
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            if predicate():
+                return
+            time.sleep(POLL_SECONDS)
+        self.fail("waited %d s for %s" % (timeout, what))
+
+    @staticmethod
+    def true_before(predicate, seconds):
+        """Whether `predicate` became true before the real clock read `seconds` since the epoch."""
+        while time.time() < seconds:
+            if predicate():
+                return True
+            time.sleep(POLL_SECONDS)
+        return False
+
+    def wait_until_started(self, probe):
+        self.wait_until(probe.has_started, "the run's command to start")
+
+    def wait_until_signalled(self, probe, number):
+        self.wait_until(lambda: number in probe.signals(), "the command to receive signal %d" % number)
+
+    def wait_for_exit(self, process, timeout=RUN_STEP_TIMEOUT):
+        """The process's exit status; fails the test if it is still running after `timeout`. Waits
+        on the process, not its output: a run's command may outlive it holding that open."""
+        try:
+            return process.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            self.fail("still running %d s later" % timeout)
+
+    def wait_for_clock(self, seconds):
+        """Waits on the real clock until it reads `seconds` since the epoch or later. Only for a
+        rule about elapsed time; never to wait for another process."""
+        while time.time() < seconds:
+            time.sleep(POLL_SECONDS)
+
+    @staticmethod
+    def send(process, number):
+        """Sends signal `number` to the process's pid only (Landmines: a terminal's Ctrl-C)."""
+        os.kill(process.pid, number)
+
     def acquire(self, owner, *args, env=None, cwd=None):
         return self.robolease("acquire", "--owner", owner, "--spec", str(self.spec_path), *args,
                               env=env, cwd=cwd)
@@ -353,10 +623,32 @@ class LeaseTestCase(unittest.TestCase):
         document = self.stored()
         return [] if document is None else document["leases"]
 
+    def stored_waiters(self):
+        """The store's `waiters` as written, or None when there is no store or no such key."""
+        document = self.stored()
+        return None if document is None else document.get("waiters")
+
+    def stored_tickets(self):
+        """Every stored ticket; none when there is no store or no `waiters` key."""
+        return self.stored_waiters() or []
+
+    def stored_tickets_of(self, owner):
+        return [entry for entry in self.stored_tickets() if isinstance(entry, dict) and entry.get("owner") == owner]
+
     def store_snapshot(self):
         """Bytes, inode and modification time: equal before and after means not rewritten."""
         info = os.stat(str(self.store_path))
         return self.store_path.read_bytes(), info.st_ino, info.st_mtime_ns
+
+    def stored_leases_of(self, owner):
+        """Every stored lease `owner` holds, in slot order."""
+        return sorted((entry for entry in self.stored_leases() if entry.get("owner") == owner),
+                      key=lambda entry: entry["slot"])
+
+    def stored_run_leases(self):
+        """Every stored lease whose owner is a run's, in slot order."""
+        return sorted((entry for entry in self.stored_leases() if entry.get("owner", "").startswith("run-")),
+                      key=lambda entry: entry["slot"])
 
     def stored_lease_of(self, owner):
         """The one stored lease `owner` holds, or None."""

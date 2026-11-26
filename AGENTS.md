@@ -18,6 +18,7 @@ These are the rules for changing it.
 |---|---|
 | `robolease/` | The package. `cli.py` is the `robolease` command, `admin.py` is `robolease-admin` |
 | `robolease/broker.py` | Pool membership, selection, reaping and the lease rules; knows no platform |
+| `robolease/runner.py` | The `run` wrapper's process side: its signals, starting the command, waiting for it while renewing, and the exit status that follows |
 | `robolease/liveness.py` | Whether a lease's owner pid is provably gone, from `kill(pid, 0)` and `ps -o lstart=` |
 | `robolease/spec.py` | Reads and validates the pool spec |
 | `robolease/store.py` | The lease store and its lock |
@@ -47,6 +48,24 @@ For example:
 A listed device belongs to the pool only when it is available and its name, its model and its
 runtime each equal a row's `name`, `model` and `runtime`. Every row needs `kind`, and
 `ios-simulator` is the only kind. `slot` is a positive integer, unique in the file.
+
+`robolease run [--devices N] [--runtime R] [--wait SECONDS] [--ttl SECONDS] [--no-shutdown]
+[--spec PATH] [--listing PATH] -- command [argument…]` leases N pool devices, 1 by default, to the wrapper and
+runs the command with `ROBOLEASE_DEVICE_IDS` (the device ids joined by commas),
+`ROBOLEASE_DEVICE_ID` (the first of them) and `ROBOLEASE_SLOTS` (the slot numbers joined by
+commas), all in slot order; `--devices 0` leases nothing and removes all three. Once the command
+has started, the exit status is its own, 128 + N when signal N killed it. When the command ends, however it ends, every lease the run was granted goes back, and its
+device is shut down unless `--no-shutdown` is given. A wrapper killed with `SIGKILL` gives nothing
+back: the next `acquire`, `release`, `status` or `run` that reaches the store reaps its leases once
+its pid is gone, or, when its start time could not be read, once `--ttl` seconds (600 by default)
+pass after its last renewal.
+
+Without `--wait`, `run` and `acquire` exit 3 at once when too few pool devices are free. With
+`--wait SECONDS` they join a queue in the store instead and try again about once a second, until
+they are granted or SECONDS pass, then exit 3. The queue is first come, first served: a request is
+granted only from free devices whose runtime no request queued ahead of it wants, and a request
+with no `--wait` stands behind every queued one. So a request can be refused while a device is
+free; its message counts the queued requests ahead of it that want those devices, and `status` lists them under `waiting`.
 
 ## Tests
 

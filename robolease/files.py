@@ -48,11 +48,27 @@ def has_schema(document, schema):
 
 def replace_whole(path, document):
     """Writes `document` beside `path`, then replaces `path`: a reader sees the old file or the
-    new one, never a part."""
+    new one, never a part. A file that cannot be written raises `Unreadable` naming `path`, and
+    leaves no partial file behind."""
     partial = path + ".tmp"
-    with open(partial, "w", encoding="utf-8") as f:
-        json.dump(document, f, indent=2)
-        f.write("\n")
-        f.flush()
-        os.fsync(f.fileno())
-    os.replace(partial, path)
+    try:
+        f = open(partial, "w", encoding="utf-8")
+    except OSError as error:
+        raise Unreadable(path, error.strerror or type(error).__name__) from None
+    try:
+        with f:
+            json.dump(document, f, indent=2)
+            f.write("\n")
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(partial, path)
+    except OSError as error:
+        _remove_if_present(partial)
+        raise Unreadable(path, error.strerror or type(error).__name__) from None
+
+
+def _remove_if_present(path):
+    try:
+        os.remove(path)
+    except OSError:
+        pass
