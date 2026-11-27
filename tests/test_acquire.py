@@ -589,26 +589,15 @@ class Exclusive(LeaseTestCase):
 
 class OneLeasePerDevice(LeaseTestCase):
 
-    def test_exits_3_with_empty_stdout_and_no_lease_stored__when_the_only_listed_device_matches_two_rows(self):
-        """a device two rows match is leasable through neither: exit 3 — one simulator would go to two owners (assumed R16)"""
-        self.given_spec([row(1, "Example Sim 1"), row(2, "Example Sim 1")])
-        self.given_devices(sim("Example Sim 1", 1))
-
-        result = self.acquire(OWNER)
-
-        self.assertEqual((3, ""), (result.returncode, result.stdout))
-        self.assertEqual([], self.stored_leases())
-
-    def test_grants_the_third_row__when_the_lower_two_rows_match_one_listed_device(self):
-        """the two rows sharing a device are skipped and a row on its own device is granted — the shared simulator would go to two owners (assumed R16)"""
+    def test_exits_5_with_empty_stdout_and_no_lease_stored__when_the_lower_two_rows_share_a_name_and_the_third_has_its_own_device(self):
+        """two rows with one name refuse the whole spec, so even the third row, alone on its device, is not granted — a spec converge can never settle must not lease either"""
         self.given_spec([row(1, "Example Sim 1"), row(2, "Example Sim 1"), row(3, "Example Sim 3")])
         self.given_devices(sim("Example Sim 1", 1), sim("Example Sim 3", 3))
 
         result = self.acquire(OWNER)
 
-        self.assertEqual(0, result.returncode, result.stderr)
-        self.assertEqual((3, device_id(3)), (self.printed_lease(result).get("slot"),
-                                             self.printed_lease(result).get("device_id")))
+        self.assertEqual((5, ""), (result.returncode, result.stdout), result.stderr)
+        self.assertEqual([], self.stored_leases())
 
     def test_exits_3_with_empty_stdout_and_the_store_untouched__when_a_lease_on_another_slot_holds_the_only_rows_device(self):
         """a slot whose device a lease already holds is not free, whatever slot that lease names — after a spec edit a held simulator would go to a second owner (assumed R17)"""

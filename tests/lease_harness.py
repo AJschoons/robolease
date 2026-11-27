@@ -1,5 +1,6 @@
 """What the lease suites share: a scratch directory holding a spec, a store, a fake `xcrun` and a
-fake `ps`, and `bin/robolease` run against them as a subprocess with `tests.support.scratch_env`.
+fake `ps`, and `bin/robolease` and `bin/robolease-admin` run against them as subprocesses with
+`tests.support.scratch_env`.
 
 Not a suite: `tests/run.sh` runs `tests/test_*.py` only.
 """
@@ -16,11 +17,12 @@ import unittest
 from pathlib import Path
 
 from tests.fake_ps import FakePs
-from tests.fake_xcrun import FakeXcrun, device, simctl_listing
+from tests.fake_xcrun import FakeXcrun, device, operation_of, simctl_listing
 from tests.support import CLEARED, scratch_env
 
 ROOT = Path(__file__).resolve().parent.parent
 ROBOLEASE = ROOT / "bin" / "robolease"
+ADMIN = ROOT / "bin" / "robolease-admin"
 TIMEOUT = 60
 
 KIND = "ios-simulator"
@@ -60,20 +62,47 @@ QUICK_POLL = 0.1
 TICKET_KEYS = {"schema", "ticket", "owner", "devices", "runtime", "queued_at", "polled_at"}
 TICKET_FORM = re.compile(r"[A-Za-z0-9-]{1,64}")
 
+# `robolease-admin converge`: a second model, the identifiers the fake gives `MODEL` and `RUNTIME`,
+# and a second runtime identifier for a second runtime of `RUNTIME`'s name (D4, D8). Neither
+# identifier holds the other, so a test that finds one in a line has not found the other.
+OTHER_MODEL = "iPhone 16e"
+TYPE_ID = "com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro"
+RUNTIME_ID = "com.apple.CoreSimulator.SimRuntime.iOS-27-2"
+SECOND_RUNTIME_ID = "com.apple.CoreSimulator.SimRuntime.second.iOS-27-2"
+
+# What kind of entry a converge line is. The brief fixes no wording, so a suite reads a line's kind
+# from a word with one of these stems, in any case (assumed Q1 of the unit's behavior table).
+CREATE_LINE = re.compile("creat", re.IGNORECASE)
+DELETE_LINE = re.compile("delet", re.IGNORECASE)
+WAITING_LINE = re.compile("wait", re.IGNORECASE)
+SKIPPED_LINE = re.compile("skip", re.IGNORECASE)
+FAILED_LINE = re.compile("fail", re.IGNORECASE)
+# A size converge could not read is printed as unknown (D11; assumed Q2 of U2's behavior table).
+UNKNOWN_SIZE_LINE = re.compile("unknown", re.IGNORECASE)
+
+# `given_spec` writes no `bloat_gb` key unless one is given; any JSON value may be (D11).
+ABSENT = object()
+
 
 def device_id(n):
     """`00000000-0000-0000-0000-00000000000n`, the only device ids a fixture uses."""
     return "00000000-0000-0000-0000-%012d" % n
 
 
-def row(slot, name, runtime=RUNTIME, model=MODEL):
-    """One spec row (D4)."""
-    return {"slot": slot, "kind": KIND, "name": name, "model": model, "runtime": runtime}
+def row(slot, name, runtime=RUNTIME, model=MODEL, runtime_id=None):
+    """One spec row (D4), with a `runtime_id` key only when `runtime_id` is not None."""
+    entry = {"slot": slot, "kind": KIND, "name": name, "model": model, "runtime": runtime}
+    if runtime_id is not None:
+        entry["runtime_id"] = runtime_id
+    return entry
 
 
-def sim(name, n, runtime=RUNTIME, model=MODEL, state="Shutdown", available=True):
-    """One listed device with id `device_id(n)`."""
-    return device(name, model, runtime, device_id(n), state=state, available=available)
+def sim(name, n, runtime=RUNTIME, model=MODEL, state="Shutdown", available=True, runtime_id=None,
+        data_path=None):
+    """One listed device with id `device_id(n)`, on the runtime `runtime_id` names when given, with
+    `data_path` as its `dataPath` when given."""
+    return device(name, model, runtime, device_id(n), state=state, available=available,
+                  runtime_id=runtime_id, data_path=None if data_path is None else str(data_path))
 
 
 def now():
@@ -189,10 +218,47 @@ def contents_of(path):
         os.chmod(str(path), mode)
 
 
+def lines_with(text, *facts, kind=None, without=()):
+    """The lines of `text` holding every one of `facts`, a word of `kind` when given, and none of
+    `without`."""
+    return [line for line in text.splitlines()
+            if all(fact in line for fact in facts) and (kind is None or kind.search(line))
+            and not any(other in line for other in without)]
+
+
 def lines_naming(text, number):
     """The lines of `text` holding `number` as a whole word."""
     pattern = re.compile(r"(?<!\w)(?<!\d\.)%d(?!\w|\.\d)" % number)
     return [line for line in text.splitlines() if pattern.search(line)]
+
+
+def slot_lines_with(text, slot, *facts):
+    """The lines of `text` naming `slot` as a whole number and holding every one of `facts`."""
+    return [line for line in lines_with(text, *facts) if lines_naming(line, slot)]
+
+
+def both_streams(result):
+    """Standard output, then standard error: where a test looks for a fact the brief says a
+    command prints without naming the stream."""
+    return result.stdout + "\n" + result.stderr
+
+
+def json_objects_in(text):
+    """Every JSON object standing on its own in `text`, outermost only, in order: what is left
+    when the prose around them is ignored, whether each takes one line or several."""
+    decoder = json.JSONDecoder()
+    found = []
+    index = text.find("{")
+    while index != -1:
+        try:
+            value, end = decoder.raw_decode(text, index)
+        except ValueError:
+            index = text.find("{", index + 1)
+            continue
+        if isinstance(value, dict):
+            found.append(value)
+        index = text.find("{", end)
+    return found
 
 
 class LeaseTestCase(unittest.TestCase):
@@ -217,17 +283,21 @@ class LeaseTestCase(unittest.TestCase):
 
     # MARK: Given
 
-    def given_spec(self, rows, default_runtime=RUNTIME, path=None):
+    def given_spec(self, rows, default_runtime=RUNTIME, path=None, bloat_gb=ABSENT):
+        """The spec file; with a top-level `bloat_gb` only when one is given, written as JSON
+        writes it (`float("nan")` as `NaN`, `float("inf")` as `Infinity`)."""
         target = self.spec_path if path is None else Path(path)
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(
-            json.dumps({"schema": 1, "default_runtime": default_runtime, "devices": list(rows)}),
-            encoding="utf-8",
-        )
+        document = {"schema": 1, "default_runtime": default_runtime, "devices": list(rows)}
+        if bloat_gb is not ABSENT:
+            document["bloat_gb"] = bloat_gb
+        target.write_text(json.dumps(document), encoding="utf-8")
         return target
 
-    def given_devices(self, *devices):
-        self.fake.set_devices(list(devices))
+    def given_devices(self, *devices, runtimes=(), device_types=()):
+        """The fake lists `devices`, and also `runtimes` (`fake_xcrun.runtime`) and `device_types`
+        (model names) with no device on them."""
+        self.fake.set_devices(list(devices), runtimes, device_types)
 
     def given_store(self, *leases, waiters=None):
         """The store holding `leases`, and `waiters` as its queue. With `waiters` None the file has
@@ -323,6 +393,30 @@ class LeaseTestCase(unittest.TestCase):
         pid = os.getpid()
         self.ps.set_start(pid, started)
         return pid
+
+    def data_path_of(self, n):
+        """Where device `<n>`'s `dataPath` points, `<scratch>/Devices/<id>/data`, as `simctl` lays a
+        device out; the device's folder is its parent (D11). Nothing is made."""
+        return self.scratch / "Devices" / device_id(n) / "data"
+
+    def given_device_folder(self, n, size, beside_data=False, sparse=False):
+        """Device `<n>`'s folder holding one regular file of exactly `size` bytes: two folders down
+        inside `data`, or with `beside_data` next to `data` in the device's folder, `data` then
+        empty. With `sparse` the file is only extended to `size`, so no disk is spent on it.
+        Returns the `dataPath`."""
+        data = self.data_path_of(n)
+        data.mkdir(parents=True, exist_ok=True)
+        if beside_data:
+            target = data.parent / "device.bin"
+        else:
+            target = data / "Library" / "Caches" / "blob.bin"
+            target.parent.mkdir(parents=True, exist_ok=True)
+        with open(str(target), "wb") as handle:
+            if sparse:
+                handle.truncate(size)
+            else:
+                handle.write(b"x" * size)
+        return data
 
     def given_folder(self, *parts):
         folder = self.work.joinpath(*parts)
@@ -601,6 +695,54 @@ class LeaseTestCase(unittest.TestCase):
     def start_release(self, owner, *args):
         return self.start_robolease("release", "--owner", owner, "--spec", str(self.spec_path), *args)
 
+    def admin(self, *args, env=None):
+        """`bin/robolease-admin <args>`, waited for."""
+        return subprocess.run(
+            [str(ADMIN)] + list(args),
+            cwd=str(self.work),
+            env=self.env() if env is None else env,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=TIMEOUT,
+        )
+
+    def start_admin(self, *args, env=None):
+        """`bin/robolease-admin <args>`, started and not waited for, its output going to files
+        (`output_of`). Killed at cleanup if still running."""
+        return self._start_in_background([str(ADMIN)] + list(args), self.env() if env is None else env,
+                                         self.work)
+
+    def converge(self, *args, env=None):
+        """`robolease-admin converge --spec <the scratch spec> <args>`, waited for."""
+        return self.admin("converge", "--spec", str(self.spec_path), *args, env=env)
+
+    def start_converge(self, *args):
+        return self.start_admin("converge", "--spec", str(self.spec_path), *args)
+
+    def init(self, *args, env=None):
+        """`robolease-admin init --spec <the scratch spec> <args>`, waited for."""
+        return self.admin("init", "--spec", str(self.spec_path), *args, env=env)
+
+    def start_init(self, *args):
+        """`robolease-admin init --spec <the scratch spec> <args>`, started and not waited for."""
+        return self.start_admin("init", "--spec", str(self.spec_path), *args)
+
+    def force_release(self, slot, *args, env=None):
+        """`robolease-admin release --force --slot <slot> --spec <the scratch spec> <args>`, waited
+        for."""
+        return self.admin("release", "--force", "--slot", str(slot), "--spec", str(self.spec_path), *args,
+                          env=env)
+
+    def start_force_release(self, slot, *args):
+        """`robolease-admin release --force --slot <slot> --spec <the scratch spec> <args>`, started
+        and not waited for."""
+        return self.start_admin("release", "--force", "--slot", str(slot), "--spec", str(self.spec_path), *args)
+
+    def reap(self, *args, env=None):
+        """`robolease-admin reap --spec <the scratch spec> <args>`, waited for."""
+        return self.admin("reap", "--spec", str(self.spec_path), *args, env=env)
+
     def status(self, *args, env=None):
         return self.robolease("status", "--spec", str(self.spec_path), *args, env=env)
 
@@ -656,6 +798,28 @@ class LeaseTestCase(unittest.TestCase):
         self.assertLessEqual(len(held), 1, self.stored_leases())
         return held[0] if held else None
 
+    def written_spec(self, path=None):
+        """The JSON document in the spec file (the scratch spec unless `path`), or None when no
+        file is there."""
+        target = self.spec_path if path is None else Path(path)
+        if not target.is_file():
+            return None
+        return json.loads(target.read_text(encoding="utf-8"))
+
+    def written(self, key, path=None):
+        """`key`'s value in the spec file (`written_spec`), or None when there is no file or no
+        such key."""
+        document = self.written_spec(path)
+        return None if not isinstance(document, dict) else document.get(key)
+
+    def written_rows(self, path=None):
+        """The spec file's `devices`, ordered by slot (D15 does not order them), or None when there
+        is no file or no list."""
+        rows = self.written("devices", path)
+        if not isinstance(rows, list):
+            return None
+        return sorted(rows, key=lambda entry: entry.get("slot", 0) if isinstance(entry, dict) else 0)
+
     def cached(self):
         """The listing cache's whole JSON document, or None when there is no cache file."""
         if not self.cache_path.is_file():
@@ -665,6 +829,31 @@ class LeaseTestCase(unittest.TestCase):
     def list_calls(self):
         """How many `simctl list` calls the fake received."""
         return len(self.fake.calls_of("list"))
+
+    def creates(self):
+        """The arguments after `simctl create` of every create the fake received, oldest first."""
+        return [call["argv"][2:] for call in self.fake.calls_of("create")]
+
+    def deletes(self):
+        """The arguments after `simctl delete` of every delete the fake received, oldest first."""
+        return [call["argv"][2:] for call in self.fake.calls_of("delete")]
+
+    def changes(self):
+        """Every `create` and `delete` the fake received, in the order it received them, each as
+        its arguments after `simctl`."""
+        return [call["argv"][1:] for call in self.fake.calls()
+                if operation_of(call["argv"]) in ("create", "delete")]
+
+    def erases(self):
+        """Every `simctl erase` the fake was asked for, as its arguments after `simctl`. The fake
+        refuses each one, but records it."""
+        return [call["argv"][1:] for call in self.fake.calls() if call["argv"][:2] == ["simctl", "erase"]]
+
+    def runtime_deletes(self):
+        """Every `simctl runtime delete` the fake was asked for, as its arguments after `simctl`.
+        The fake refuses each one, but records it."""
+        return [call["argv"][1:] for call in self.fake.calls()
+                if call["argv"][:3] == ["simctl", "runtime", "delete"]]
 
     def shutdowns(self):
         """The device ids of every `simctl shutdown` the fake received, oldest first."""

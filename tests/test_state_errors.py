@@ -466,7 +466,7 @@ class UnreadableCache(StatePool):
 class UnreadableSpec(StatePool):
 
     def test_exits_5_naming_the_spec_and_leaves_it__when_it_is_not_json(self):
-        """a spec that is not JSON is exit 5 naming it, kept byte for byte (D14, Planner for the spec)"""
+        """a spec that is not JSON is exit 5 naming it, kept byte for byte (D14)"""
         self.given_bytes(self.spec_path, NOT_JSON)
         before = contents_of(self.spec_path)
 
@@ -710,6 +710,75 @@ class SpecValidation(StatePool):
 
         self.assertRefusedWithNothingPrinted(result, self.spec_path, before)
         self.assertNamesTheRow(result.stderr, "7", "Example Sim 7")
+
+
+# MARK: - a row's name is unique in the spec: two rows with one name are exit 5 naming the name and every slot
+
+class SharedRowName(StatePool):
+    """`Example Sim 1` and `Example Sim 2` are listed, as `<1>` and `<2>`."""
+
+    def slots_carried(self, stderr, name, *slots):
+        """The slots of `slots` that stand as a whole number on standard error once the spec's
+        path and `name` are taken out of it — `Example Sim 1` holds a 1 of its own."""
+        rest = stderr.replace(str(self.spec_path), " ").replace(name, " ")
+        return [slot for slot in slots if re.search(r"(?<![\w.-])%d(?![\w.])" % slot, rest)]
+
+    def assertRefusesNamingSlots(self, document, name, *slots):
+        """`status --json` on `document` is exit 5 with nothing on standard output, the spec kept,
+        and the path, `name` and each of `slots` on standard error. Returns the result."""
+        self.given_json(self.spec_path, document)
+        before = contents_of(self.spec_path)
+
+        result = self.status("--json")
+
+        self.assertRefusedWithNothingPrinted(result, self.spec_path, before)
+        self.assertIn(name, result.stderr)
+        self.assertEqual(list(slots), self.slots_carried(result.stderr, name, *slots), result.stderr)
+        return result
+
+    def test_exits_5_naming_the_name_and_slots_1_and_2__when_two_rows_share_name_model_and_runtime(self):
+        """two identical rows but for the slot are refused — the one device both match could be leased through neither"""
+        self.assertRefusesNamingSlots(spec_with(row(1, "Example Sim 1"), row(2, "Example Sim 1")),
+                                      "Example Sim 1", 1, 2)
+
+    def test_exits_5_naming_the_name_and_slots_1_and_2__when_two_rows_share_a_name_on_different_models(self):
+        """rows that differ only in model are refused too — `converge --apply` would make two devices of one name, or read as converged with row 2's never made"""
+        self.assertRefusesNamingSlots(spec_with(row(1, "Example Sim 1"), row(2, "Example Sim 1", model="iPhone 17")),
+                                      "Example Sim 1", 1, 2)
+
+    def test_exits_5_naming_the_name_and_slots_1_and_2__when_two_rows_share_a_name_on_different_runtimes(self):
+        """rows that differ only in runtime are refused too — names are compared whatever else the rows hold"""
+        self.assertRefusesNamingSlots(spec_with(row(1, "Example Sim 1"), row(2, "Example Sim 1", runtime="iOS 26.2")),
+                                      "Example Sim 1", 1, 2)
+
+    def test_exits_5_naming_slots_1_4_and_9_and_not_slot_2s_name__when_three_rows_share_a_name(self):
+        """every row carrying the name is named, and the row that does not is left out — the maintainer fixes all three at once"""
+        result = self.assertRefusesNamingSlots(
+            spec_with(row(1, "Example Sim 1"), row(2, "Example Sim 2"), row(4, "Example Sim 1"), row(9, "Example Sim 1")),
+            "Example Sim 1", 1, 4, 9)
+
+        self.assertNotIn("Example Sim 2", result.stderr)
+
+    def test_loads_both_slots__when_two_names_differ_only_in_case(self):
+        """names are compared as exact strings, so `example sim 1` is another name — simctl keeps them apart too"""
+        self.given_json(self.spec_path, spec_with(row(1, "Example Sim 1"), row(2, "example sim 1")))
+
+        result, status = self.status_json()
+
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual([1, 2], [entry["slot"] for entry in status["slots"]])
+
+    def test_exits_5_naming_slot_7_and_not_the_name__when_two_rows_share_slot_7_and_a_name(self):
+        """the slot check still comes first, with its own message — the existing rules keep their order"""
+        self.given_json(self.spec_path, spec_with(row(1, "Example Sim 1"), row(7, "Example Sim 7"),
+                                                  row(7, "Example Sim 7")))
+        before = contents_of(self.spec_path)
+
+        result = self.status("--json")
+
+        self.assertRefusedWithNothingPrinted(result, self.spec_path, before)
+        self.assertEqual(([7], False), (self.slots_carried(result.stderr, "Example Sim 7", 7),
+                                        "Example Sim 7" in result.stderr), result.stderr)
 
 
 if __name__ == "__main__":

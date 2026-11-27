@@ -292,33 +292,14 @@ class StatusText(LeaseTestCase):
 
 class OneLeasePerDeviceInStatus(LeaseTestCase):
 
-    def test_shows_both_rows_ambiguous_with_no_device__when_one_listed_device_matches_two_rows(self):
-        """a device two rows match makes both `ambiguous` with no device id — status would advertise one simulator as two free slots (assumed R16)"""
-        self.given_spec([row(1, "Example Sim 1"), row(2, "Example Sim 1")])
-        self.given_devices(sim("Example Sim 1", 1))
-
-        result, status = self.status_json()
-
-        self.assertEqual(0, result.returncode, result.stderr)
-        self.assertEqual([
-            {"slot": 1, "kind": "ios-simulator", "name": "Example Sim 1", "model": "iPhone 17 Pro",
-             "runtime": "iOS 27.2", "state": "ambiguous", "device_id": None, "booted": None,
-             "owner": None, "folder": None, "evidence": None},
-            {"slot": 2, "kind": "ios-simulator", "name": "Example Sim 1", "model": "iPhone 17 Pro",
-             "runtime": "iOS 27.2", "state": "ambiguous", "device_id": None, "booted": None,
-             "owner": None, "folder": None, "evidence": None},
-        ], status["slots"])
-
-    def test_shows_both_rows_missing__when_two_identical_rows_match_no_listed_device(self):
-        """identical rows with no listed device stay `missing`, not `ambiguous` — status would report a duplicate where the device is simply absent (R16 boundary)"""
+    def test_exits_5_with_nothing_on_stdout__when_two_identical_rows_match_no_listed_device(self):
+        """identical rows are refused even with their device absent — the rule is the spec's, whatever is listed"""
         self.given_spec([row(1, "Example Sim 1"), row(2, "Example Sim 1"), row(3, "Example Sim 3")])
         self.given_devices(sim("Example Sim 3", 3))
 
         result, status = self.status_json()
 
-        self.assertEqual(0, result.returncode, result.stderr)
-        self.assertEqual([missing_slot(1, "Example Sim 1"), missing_slot(2, "Example Sim 1")],
-                         status["slots"][:2])
+        self.assertEqual((5, None), (result.returncode, status), result.stderr)
 
     def test_shows_the_slot_in_the_leases_state_with_its_owner_folder_and_evidence__when_a_lease_on_another_slot_holds_its_device(self):
         """a slot whose device a lease holds shows that lease's state and holder, whatever slot the lease names — status would show a held simulator free (assumed R17)"""

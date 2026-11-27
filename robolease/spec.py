@@ -1,6 +1,7 @@
 """The pool spec: the JSON file that declares which devices are leasable, one row per slot."""
 import collections
 import json
+import math
 
 from robolease import files
 from robolease.drivers import ios_simulator
@@ -9,8 +10,10 @@ SCHEMA = 1
 KINDS = (ios_simulator.KIND,)
 TEXT_FIELDS = ("name", "model", "runtime")
 
-Row = collections.namedtuple("Row", "slot kind name model runtime")
-Spec = collections.namedtuple("Spec", "path default_runtime rows")
+# `runtime_id` is None for a row matched by its runtime's name alone.
+Row = collections.namedtuple("Row", "slot kind name model runtime runtime_id")
+# `bloat_gb` is None when the spec has no size limit.
+Spec = collections.namedtuple("Spec", "path default_runtime rows bloat_gb")
 
 
 def load(path):
@@ -25,12 +28,29 @@ def load(path):
         raise files.Unreadable(path, "no default_runtime")
     if not isinstance(document.get("devices"), list):
         raise files.Unreadable(path, "no devices list")
+    bloat_gb = document.get("bloat_gb")
+    if "bloat_gb" in document and not _is_size_limit(bloat_gb):
+        raise files.Unreadable(path, "bloat_gb is not a number greater than 0")
     rows = [_row(path, entry) for entry in document["devices"]]
     slots = collections.Counter(row.slot for row in rows)
     for row in rows:
         if slots[row.slot] > 1:
             raise files.Unreadable(path, "slot %d is on more than one row" % row.slot)
-    return Spec(path, document["default_runtime"], sorted(rows, key=lambda row: row.slot))
+    rows.sort(key=lambda row: row.slot)
+    _refuse_a_shared_name(path, rows)
+    return Spec(path, document["default_runtime"], rows, bloat_gb)
+
+
+def _refuse_a_shared_name(path, rows):
+    """Raises `files.Unreadable` when two or more of `rows`, which are in slot order, carry one
+    name: the first such name, with every slot that carries it."""
+    slots_by_name = collections.OrderedDict()
+    for row in rows:
+        slots_by_name.setdefault(row.name, []).append(row.slot)
+    for name, slots in slots_by_name.items():
+        if len(slots) > 1:
+            raise files.Unreadable(path, "the name %s is on the rows with slots %s; a row's name is unique in the file"
+                                   % (_shown(name), ", ".join(str(slot) for slot in slots)))
 
 
 def _row(path, entry):
@@ -44,7 +64,15 @@ def _row(path, entry):
     for field in TEXT_FIELDS:
         if not _is_text(entry.get(field)):
             raise files.Unreadable(path, "%s: no %s" % (where, field))
-    return Row(entry["slot"], entry["kind"], entry["name"], entry["model"], entry["runtime"])
+    runtime_id = entry.get("runtime_id")
+    if "runtime_id" in entry and not (isinstance(runtime_id, str) and ios_simulator.is_identifier(runtime_id)):
+        raise files.Unreadable(path, "%s: runtime_id is not 1 to 128 characters from A-Z a-z 0-9 . _ -" % where)
+    return Row(entry["slot"], entry["kind"], entry["name"], entry["model"], entry["runtime"], runtime_id)
+
+
+def _is_size_limit(value):
+    return (isinstance(value, (int, float)) and not isinstance(value, bool)
+            and (isinstance(value, int) or math.isfinite(value)) and value > 0)
 
 
 def _is_text(value):

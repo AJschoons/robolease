@@ -67,6 +67,30 @@ def replace_whole(path, document):
         raise Unreadable(path, error.strerror or type(error).__name__) from None
 
 
+def create_whole(path, document):
+    """Writes `document` at `path` only where no file is, making its directory when missing. It is
+    written beside `path` and linked into place, so a reader never sees a part, and a file that
+    appears meanwhile is left as it is and raises `Unreadable` naming `path`."""
+    partial = "%s.%d.tmp" % (path, os.getpid())
+    try:
+        os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+    except OSError as error:
+        raise Unreadable(path, error.strerror or type(error).__name__) from None
+    try:
+        with open(partial, "w", encoding="utf-8") as f:
+            json.dump(document, f, indent=2)
+            f.write("\n")
+            f.flush()
+            os.fsync(f.fileno())
+        os.link(partial, path)
+    except FileExistsError:
+        raise Unreadable(path, "a file is already there") from None
+    except OSError as error:
+        raise Unreadable(path, error.strerror or type(error).__name__) from None
+    finally:
+        _remove_if_present(partial)
+
+
 def _remove_if_present(path):
     try:
         os.remove(path)

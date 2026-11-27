@@ -48,19 +48,24 @@ DefaultRuntimeAbsent = collections.namedtuple("DefaultRuntimeAbsent", "runtime")
 
 
 def resolve(rows, devices):
-    """One slot per spec row, with every available listed device that matches it by name, model
-    and runtime. `devices` is None when there is no listing: every slot then matches nothing.
+    """One slot per spec row, with every available listed device that `matches` it. `devices` is
+    None when there is no listing: every slot then matches nothing.
     A slot is ambiguous when more than one device matches it, or when its device matches
     another row too."""
     listed = [] if devices is None else [device for device in devices if device.available]
-    matches_by_row = [[device for device in listed
-                       if (device.name, device.model, device.runtime) == (row.name, row.model, row.runtime)]
-                      for row in rows]
+    matches_by_row = [[device for device in listed if matches(row, device)] for row in rows]
     rows_per_device = collections.Counter(device.device_id
-                                          for matches in matches_by_row for device in matches)
-    return [Slot(row, matches,
-                 len(matches) > 1 or any(rows_per_device[device.device_id] > 1 for device in matches))
-            for row, matches in zip(rows, matches_by_row)]
+                                          for found in matches_by_row for device in found)
+    return [Slot(row, found,
+                 len(found) > 1 or any(rows_per_device[device.device_id] > 1 for device in found))
+            for row, found in zip(rows, matches_by_row)]
+
+
+def matches(row, device):
+    """Whether `device` is `row`'s by name, model and runtime name, and by runtime identifier
+    when the row names one."""
+    return ((device.name, device.model, device.runtime) == (row.name, row.model, row.runtime)
+            and row.runtime_id in (None, device.runtime_id))
 
 
 def pool_is_known(slots):

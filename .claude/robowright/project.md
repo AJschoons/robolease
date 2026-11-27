@@ -7,7 +7,7 @@ with every checkout. Fourteen sections, fixed order; a section that does not app
 This file is the maintainer's development workflow. Nothing the tool ships — the package, the docs,
 the skill, the adapter — reads it or names Robowright.
 
-Commands in §2 to §5 verified on 2026-11-24 at cf98436. A row that
+Commands in §2 to §5 verified on 2026-11-26 at 4d18ee7. A row that
 names a unit is written by that unit and does not exist before it; that unit's change re-verifies
 the row and updates this line. Learning-topics list: none.
 
@@ -106,6 +106,23 @@ adds its row:
 | A signalled waiter | `/usr/bin/python3 -m unittest tests.test_wait_signals` | `robolease-002-run-wrapper` |
 | The queue in the store | `/usr/bin/python3 -m unittest tests.test_ticket_store` | `robolease-002-run-wrapper` |
 | `status` shows the queue | `/usr/bin/python3 -m unittest tests.test_status_waiting` | `robolease-002-run-wrapper` |
+| `converge`'s line | `/usr/bin/python3 -m unittest tests.test_converge_usage` | `robolease-003-spec-converge` |
+| `converge`: spec, store, listing and cache | `/usr/bin/python3 -m unittest tests.test_converge_sources` | `robolease-003-spec-converge` |
+| `converge`: what it creates | `/usr/bin/python3 -m unittest tests.test_converge_create` | `robolease-003-spec-converge` |
+| `converge`: what it deletes and what waits | `/usr/bin/python3 -m unittest tests.test_converge_delete` | `robolease-003-spec-converge` |
+| `converge`: the store it saves | `/usr/bin/python3 -m unittest tests.test_converge_store` | `robolease-003-spec-converge` |
+| A row's `runtime_id` | `/usr/bin/python3 -m unittest tests.test_runtime_id` | `robolease-003-spec-converge` |
+| `converge --check` | `/usr/bin/python3 -m unittest tests.test_converge_check` | `robolease-003-spec-converge` |
+| `converge`: oversized devices | `/usr/bin/python3 -m unittest tests.test_converge_size` | `robolease-003-spec-converge` |
+| `converge`: retired runtimes | `/usr/bin/python3 -m unittest tests.test_converge_retired` | `robolease-003-spec-converge` |
+| `bloat_gb`'s form | `/usr/bin/python3 -m unittest tests.test_bloat_gb` | `robolease-003-spec-converge` |
+| `robolease-admin`'s lines | `/usr/bin/python3 -m unittest tests.test_admin_usage` | `robolease-003-spec-converge` |
+| `init` | `/usr/bin/python3 -m unittest tests.test_init` | `robolease-003-spec-converge` |
+| `init --prefix` | `/usr/bin/python3 -m unittest tests.test_init_adopt` | `robolease-003-spec-converge` |
+| `release --force` | `/usr/bin/python3 -m unittest tests.test_force_release` | `robolease-003-spec-converge` |
+| `reap` | `/usr/bin/python3 -m unittest tests.test_reap` | `robolease-003-spec-converge` |
+| The queue the admin verbs save | `/usr/bin/python3 -m unittest tests.test_admin_tickets` | `robolease-003-spec-converge` |
+| A name on two spec rows | `/usr/bin/python3 -m unittest tests.test_shared_row_name` | `robolease-003-spec-converge-polish` |
 | Personal-details check, whole tree | `/usr/bin/python3 tools/check_personal_details.py`; the runner also runs it with `--commits main..HEAD` | `robolease-000-bootstrap` |
 
 - **Verdict lines**: `Ran N tests in …` then `OK`, or `FAILED (failures=F, errors=E)`; exit code

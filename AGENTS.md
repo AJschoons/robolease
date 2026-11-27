@@ -17,15 +17,17 @@ These are the rules for changing it.
 | Path | What it is |
 |---|---|
 | `robolease/` | The package. `cli.py` is the `robolease` command, `admin.py` is `robolease-admin` |
+| `robolease/converge.py` | `robolease-admin converge`'s plan: what to create, what to delete, and what waits; it also finds oversized devices and retired runtimes, which converge only reports |
 | `robolease/broker.py` | Pool membership, selection, reaping and the lease rules; knows no platform |
 | `robolease/runner.py` | The `run` wrapper's process side: its signals, starting the command, waiting for it while renewing, and the exit status that follows |
 | `robolease/liveness.py` | Whether a lease's owner pid is provably gone, from `kill(pid, 0)` and `ps -o lstart=` |
 | `robolease/spec.py` | Reads and validates the pool spec |
 | `robolease/store.py` | The lease store and its lock |
 | `robolease/listing.py` | Where the device listing comes from: `--listing`, a live fetch, or the listing cache |
-| `robolease/files.py` | Reading and replacing the JSON files, and the one error, exit 5, for a file that cannot be read or is malformed |
+| `robolease/files.py` | Reading, replacing and creating the JSON files, and the one error, exit 5, for a file that cannot be read or is malformed |
+| `robolease/starter.py` | The spec `robolease-admin init` writes: rows adopted from listed devices, and the default runtime when there are none |
 | `robolease/exits.py` | The exit codes every command shares |
-| `robolease/drivers/` | One module per device kind; `ios_simulator.py` reads `xcrun simctl list -j` and runs `simctl shutdown` |
+| `robolease/drivers/` | One module per device kind; `ios_simulator.py` reads `xcrun simctl list -j` and runs `simctl shutdown`, `create` and `delete` |
 | `bin/` | Shims that run either command from a checkout with no install |
 | `tools/check_personal_details.py` | The personal-details check |
 | `tests/` | `unittest` suites, `test_*.py`, and the runner `tests/run.sh` |
@@ -47,7 +49,55 @@ For example:
 
 A listed device belongs to the pool only when it is available and its name, its model and its
 runtime each equal a row's `name`, `model` and `runtime`. Every row needs `kind`, and
-`ios-simulator` is the only kind. `slot` is a positive integer, unique in the file.
+`ios-simulator` is the only kind. `slot` is a positive integer, unique in the file. A row's `name` is
+unique in the file too, compared exactly, case included; a spec in which two rows carry one name is
+exit 5 from every command that reads it.
+
+A row may also carry `runtime_id`, a runtime's identifier such as
+`com.apple.CoreSimulator.SimRuntime.iOS-27-2`; then a device matches it only on that runtime,
+which is how a row picks between two installed runtimes with one name.
+
+`robolease-admin converge [--apply | --check] [--spec PATH]` is a dry run by default: it prints what it would
+do and creates and deletes nothing, though it still refreshes the listing cache and reaps dead
+leases. With `--apply` it creates the device a row is missing, with the row's name, model and
+runtime. It deletes only a device that carries a row's name and does not match the row, and only
+when no lease names it, it is not booted, and the row can be created again. A device whose name is
+no row's name is never touched, and when several devices carry one row's name it prints their ids
+and deletes none. Without `--check` it exits 1 when something waits, several devices carry a row's
+name, a row's runtime name is ambiguous, a row's `runtime_id` names a runtime with another name,
+or a `simctl` call failed. A row this Xcode cannot create, for want of its model or runtime, is
+printed as skipped and leaves the exit status 0.
+
+A spec may carry a top-level `bloat_gb`, a number greater than 0. With it, converge lists each pool
+device whose folder, the parent of its `dataPath`, holds more than that many gigabytes (10⁹ bytes),
+with the `xcrun simctl erase` line that would empty it and the owner of a lease on it; a size it
+cannot read is printed as unknown. A retired runtime is an available runtime whose name
+begins `iOS ` and that no row names. A row names a runtime by its `runtime_id` when it has one, else by its
+`runtime` name. Converge lists each, with an `xcrun simctl delete` line for the devices on it that
+carry no row's name, or, when no device is on it and its image id can be read, an
+`xcrun simctl runtime delete` line. Converge never erases a device or removes a runtime, and neither finding
+changes the exit status above. `converge --check` creates, deletes and erases nothing: it prints
+nothing and exits 0 when the simulators match the spec, and otherwise prints a short summary of what
+differs and exits 1. A row to create, an off-spec device, several devices with a row's name, an
+ambiguous runtime name, a `runtime_id` that names a runtime with another name, a retired runtime and
+an oversized device all differ; a skipped row and an unknown size do not.
+
+`robolease-admin init [--prefix TEXT] [--spec PATH]` writes a spec, with `"bloat_gb": 10`, from a
+live listing, and never overwrites: a file already at the path, or one that appears before the
+write, is exit 5 and left as it was. With `--prefix TEXT` each available device named `TEXT <n>`,
+`n` a whole number with no leading zero, becomes slot `n`'s row, unless the row would not load:
+the device has no model or runtime name, or needs a `runtime_id` outside its form. A name more
+than one device carries gets no row and is named on standard error. `default_runtime` is the lowest
+slot's runtime; with no rows it is the newest available `iOS ` runtime, and an example row is
+printed when that name is in the runtime form; when it is not, no example row is printed and a line
+on standard error says so. With no such runtime, or no listing, it is exit 4 and no file.
+
+`robolease-admin release --force --slot N [--no-shutdown] [--spec PATH] [--listing PATH]` takes
+slot N's lease back whoever holds it, a gone holder's included, shuts down the device that lease
+records unless `--no-shutdown` is given, and names who held it; a slot with no lease is exit 0.
+
+`robolease-admin reap [--spec PATH] [--listing PATH]` reaps as any command does and prints each
+reaped lease's slot, owner and reason; it shuts nothing down and exits 0.
 
 `robolease run [--devices N] [--runtime R] [--wait SECONDS] [--ttl SECONDS] [--no-shutdown]
 [--spec PATH] [--listing PATH] -- command [argument…]` leases N pool devices, 1 by default, to the wrapper and
