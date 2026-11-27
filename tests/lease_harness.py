@@ -103,12 +103,20 @@ SESSION_END_EVENT = "session-end"
 HOOK_END_WAIT_SEAM = "_ROBOLEASE_HOOK_END_WAIT"
 AFTER_FETCH_CLOCK_SEAM = "_ROBOLEASE_NOW_AFTER_FETCH"
 
+# The guard (U5): run as the harness runs it, `/usr/bin/python3 <script>` with the payload on
+# standard input. Its limit on `robolease status` is an undocumented seam in seconds (D7).
+GUARD_SCRIPT = ROOT / "adapters" / "claude-code" / "scripts" / "robolease_guard.py"
+GUARD_VARIABLE = "ROBOLEASE_GUARD"
+GUARD_STATUS_LIMIT_SEAM = "_ROBOLEASE_GUARD_STATUS_TIMEOUT"
+SIMULATOR_TOOL = "mcp__Claude_Code_iOS_Simulator__control"
+
 # A `robolease` put first on PATH for the hook script: it records each argument list, then runs
 # the checkout's `bin/robolease` with it; or, told to, answers with fixed output instead.
 RECORDER_SOURCE = """#!/usr/bin/python3
 import json
 import os
 import sys
+import time
 
 CONTROL = %(control)r
 ROBOLEASE = %(robolease)r
@@ -119,6 +127,7 @@ answer = os.path.join(CONTROL, "answer.json")
 if os.path.exists(answer):
     with open(answer, encoding="utf-8") as source:
         reply = json.load(source)
+    time.sleep(reply.get("delay", 0))
     sys.stdout.write(reply["stdout"])
     sys.stderr.write(reply["stderr"])
     sys.exit(reply["exit"])
@@ -934,6 +943,17 @@ def load_hook_script():
     return module
 
 
+def status_slot(slot, n, owner=None, state="leased"):
+    """One `slots` entry of `status --json` for device `device_id(n)`, with only the keys the guard
+    reads beside `slot`; `owner` None is a free slot."""
+    return {"slot": slot, "state": "free" if owner is None else state, "device_id": device_id(n), "owner": owner}
+
+
+def status_report(*slots):
+    """`status --json`'s object holding `slots`."""
+    return {"schema": 1, "source": "fetched", "slots": list(slots), "reaped": [], "waiting": []}
+
+
 def options_of(argv):
     """An `acquire` argument list's flags, each with its value: {"--owner": "session-abc", ...}."""
     flags, values = argv[1::2], argv[2::2]
@@ -1120,7 +1140,76 @@ class HookTestCase(LeaseTestCase):
             self.wait_until(lambda: not self.stored_leases_of(owner),
                             "the started release to give back %s's leases" % owner)
 
+    def given_status_answer(self, *slots, exit_code=0):
+        """The recording `robolease` answers every call with `status --json`'s object holding
+        `slots`, and `exit_code`."""
+        self.given_robolease_answering(json.dumps(status_report(*slots)) + "\n", exit_code=exit_code)
+
+    def given_slow_robolease(self, seconds):
+        """The recording `robolease` answers after `seconds`, exit 0, with slot 1's device leased to
+        `OWNER`: a guard that waited for the answer would allow a command aimed at it."""
+        answer = json.dumps(status_report(status_slot(1, 1, owner=OWNER))) + "\n"
+        (self.recorder_control / "answer.json").write_text(
+            json.dumps({"stdout": answer, "stderr": "", "exit": 0, "delay": seconds}), encoding="utf-8")
+
+    def given_status_limit(self, seconds):
+        """The guard gives `robolease status` `seconds`, not 10 (D7's seam)."""
+        self.seams[GUARD_STATUS_LIMIT_SEAM] = str(seconds)
+
+    @staticmethod
+    def bash_payload(command, owner=OWNER):
+        """A `PreToolUse` payload for the `Bash` tool running `command`, from session `owner`; with
+        `owner` None it has no `session_id`."""
+        document = {"hook_event_name": "PreToolUse", "tool_name": "Bash",
+                    "tool_input": {"command": command, "description": "a command"}}
+        if owner is not None:
+            document["session_id"] = owner
+        return document
+
+    @staticmethod
+    def tool_payload(tool_input, tool=SIMULATOR_TOOL, owner=OWNER):
+        """A `PreToolUse` payload for `tool` with `tool_input`, from session `owner`."""
+        return {"hook_event_name": "PreToolUse", "tool_name": tool, "tool_input": tool_input, "session_id": owner}
+
+    def guard(self, payload, env=None):
+        """`/usr/bin/python3 <guard script>` with `payload` on standard input: a document, sent as
+        JSON, or text sent as it is. Its working folder is the work folder."""
+        text = payload if isinstance(payload, str) else json.dumps(payload)
+        return subprocess.run(
+            [PYTHON, str(GUARD_SCRIPT)],
+            cwd=str(self.work),
+            env=self.hook_env() if env is None else env,
+            input=text,
+            capture_output=True,
+            text=True,
+            timeout=TIMEOUT,
+        )
+
+    def guard_command(self, command, owner=OWNER, env=None):
+        return self.guard(self.bash_payload(command, owner=owner), env=env)
+
     # MARK: Then
+
+    def assertAllowed(self, result):
+        """D3's allow: exit 0 and nothing on standard output."""
+        self.assertEqual((0, ""), (result.returncode, result.stdout), result.stderr)
+
+    def denial_reason(self, result):
+        """D3's deny: exit 0 and one printed object, `hookSpecificOutput` holding exactly
+        `hookEventName` `PreToolUse`, `permissionDecision` `deny` and a reason that is text.
+        Returns the reason."""
+        self.assertEqual(0, result.returncode, result.stderr)
+        document = self.printed_object(result)
+        output = document.get("hookSpecificOutput")
+        self.assertIsInstance(output, dict, result.stdout)
+        self.assertEqual(({"hookSpecificOutput"}, {"hookEventName", "permissionDecision", "permissionDecisionReason"},
+                          "PreToolUse", "deny"),
+                         (set(document), set(output), output.get("hookEventName"), output.get("permissionDecision")),
+                         result.stdout)
+        reason = output.get("permissionDecisionReason")
+        self.assertIsInstance(reason, str, result.stdout)
+        self.assertTrue(reason.strip(), result.stdout)
+        return reason
 
     def release_calls(self):
         """Every argument list the hook script ran `robolease release` with, oldest first."""

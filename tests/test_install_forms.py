@@ -1,7 +1,7 @@
 """The adapter's install forms (D14, D15, D16): the plugin's `hooks/hooks.json` runs the hook script
-at session start and at session end; `adapters/claude-code/settings-snippet.json` is the same
+at session start and at session end, and the guard before the shell and the simulator tool (U5 D16); `adapters/claude-code/settings-snippet.json` is the same
 hooks map for `settings.json`, naming the checkout where the plugin names its own folder; neither
-sets a `timeout` or a `matcher`. The marketplace file `.claude-plugin/marketplace.json` at the
+sets a `timeout`, and only the guard's groups a `matcher`. The marketplace file `.claude-plugin/marketplace.json` at the
 repository root lists the plugin under D16's names, and the skill `skills/robolease/SKILL.md`
 opens with its `name` and `description`.
 
@@ -23,6 +23,8 @@ CHECKOUT_PLACEHOLDER = "/path/to/robolease"
 SNIPPET_PLUGIN_FOLDER = "/path/to/robolease/adapters/claude-code"
 SESSION_START_COMMAND = '/usr/bin/python3 "${CLAUDE_PLUGIN_ROOT}/scripts/robolease_hook.py" session-start'
 SESSION_END_COMMAND = '/usr/bin/python3 "${CLAUDE_PLUGIN_ROOT}/scripts/robolease_hook.py" session-end'
+GUARD_COMMAND = '/usr/bin/python3 "${CLAUDE_PLUGIN_ROOT}/scripts/robolease_guard.py"'
+GUARD_MATCHERS = ["Bash", "mcp__Claude_Code_iOS_Simulator__.*"]
 FRONT_MATTER_FENCE = "---"
 
 
@@ -63,9 +65,21 @@ class PluginHooksAtSessionEnd(unittest.TestCase):
         self.assertEqual([{"hooks": [{"type": "command", "command": SESSION_END_COMMAND}]}],
                          self.document.get("hooks", {}).get("SessionEnd"))
 
-    def test_names_session_start_and_session_end_only(self):
-        """the hooks map has exactly the events `SessionStart` and `SessionEnd` — any other event would run the hook script with an argument it does not handle (D14's shape)"""
-        self.assertEqual({"SessionStart", "SessionEnd"}, set(self.document.get("hooks", {})))
+    def test_names_session_start_session_end_and_pre_tool_use_only(self):
+        """the hooks map has exactly the events `SessionStart`, `SessionEnd` and `PreToolUse` — any other event would run a script with a payload it does not handle (D14's shape; U5 D16)"""
+        self.assertEqual({"SessionStart", "SessionEnd", "PreToolUse"}, set(self.document.get("hooks", {})))
+
+
+# MARK: - U5 D16 · the plugin's hooks file runs the guard before the shell and the simulator tool
+
+class PluginHooksBeforeATool(unittest.TestCase):
+
+    def test_runs_the_guard_in_two_groups__matching_bash_and_the_simulator_server(self):
+        """`PreToolUse` holds two groups, `matcher` `Bash` and `mcp__Claude_Code_iOS_Simulator__.*`, each one command hook running the guard script with no argument and no `timeout` — a missing group lets that tool's commands through unjudged (U5 D2, D16)"""
+        groups = read_json(HOOKS).get("hooks", {}).get("PreToolUse")
+
+        self.assertEqual([{"matcher": matcher, "hooks": [{"type": "command", "command": GUARD_COMMAND}]}
+                          for matcher in GUARD_MATCHERS], groups)
 
 
 # MARK: - R8 · the settings snippet is the plugin's hooks map with the checkout named (D15; U2 check 7)
@@ -84,8 +98,10 @@ class SettingsSnippet(unittest.TestCase):
     def test_runs_the_plugins_command_for_each_event__once_both_name_this_checkout(self):
         """with `/path/to/robolease` replaced by the checkout and `${CLAUDE_PLUGIN_ROOT}` by the plugin's folder, both forms run `/usr/bin/python3 "<checkout>/adapters/claude-code/scripts/robolease_hook.py" <event>`, event for event (U2 check 7)"""
         script = PLUGIN / "scripts" / "robolease_hook.py"
+        guard = PLUGIN / "scripts" / "robolease_guard.py"
         expected = {"SessionStart": '/usr/bin/python3 "%s" session-start' % script,
-                    "SessionEnd": '/usr/bin/python3 "%s" session-end' % script}
+                    "SessionEnd": '/usr/bin/python3 "%s" session-end' % script,
+                    "PreToolUse": '/usr/bin/python3 "%s"' % guard}
         for event, command in expected.items():
             with self.subTest(event=event):
                 from_snippet = command_of(self.snippet, event).replace(CHECKOUT_PLACEHOLDER, str(ROOT))
@@ -93,13 +109,17 @@ class SettingsSnippet(unittest.TestCase):
 
                 self.assertEqual((command, command), (from_snippet, from_plugin))
 
-    def test_sets_no_timeout_and_no_matcher(self):
-        """no hook group in the snippet has a `matcher` and no hook a `timeout` — session end fits the default budget in both forms (D11, D12; U2 check 7)"""
-        groups = [group for event in self.snippet.get("hooks", {}).values() for group in event]
+    def test_sets_no_timeout_and_matchers_only_on_the_guards_groups(self):
+        """no hook in the snippet has a `timeout`, no `SessionStart` or `SessionEnd` group a `matcher`, and the `PreToolUse` groups match `Bash` and the simulator server, in that order — session end fits the default budget, and a matcher on it would skip some ends (D11, D12; U2 check 7; U5 D16)"""
+        events = self.snippet.get("hooks", {})
+        groups = [group for event in events.values() for group in event]
         hooks = [hook for group in groups for hook in group.get("hooks", [])]
+        session_groups = events.get("SessionStart", []) + events.get("SessionEnd", [])
 
-        self.assertEqual(([], []), ([group for group in groups if "matcher" in group],
-                                    [hook for hook in hooks if "timeout" in hook]))
+        self.assertEqual(([], [], GUARD_MATCHERS),
+                         ([group for group in session_groups if "matcher" in group],
+                          [hook for hook in hooks if "timeout" in hook],
+                          [group.get("matcher") for group in events.get("PreToolUse", [])]))
         self.assertTrue(hooks, self.snippet)
 
 

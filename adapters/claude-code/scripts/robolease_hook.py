@@ -61,6 +61,8 @@ The device pool had no device free for this session. Use no simulator: do not bo
 run one, and tell the person that no pool device was free. `robolease rules` prints the rules."""
 
 FAILED_MESSAGE = "RoboLease leased no device for this session: robolease acquire exited %d."
+UNREADABLE_LEASE_MESSAGE = "RoboLease leased a device for this session but could not read the lease, so the \
+session was not told which device it is; robolease status shows it."
 NOT_FOUND_MESSAGE = "RoboLease leased no device for this session: the robolease command was not found on PATH."
 EXHAUSTED_MESSAGE = "RoboLease: no pool simulator was free for this session, so it has none."
 UNREADABLE_MESSAGE = "RoboLease leased no device for this session: its session id or folder holds a NUL."
@@ -160,9 +162,12 @@ def respond(status, printed):
     if status == EXHAUSTED:
         emit(dict(context(EXHAUSTED_CONTEXT), systemMessage=EXHAUSTED_MESSAGE))
         return
-    lease = usable_lease(printed) if status == GRANTED else None
-    if lease is None:
+    if status != GRANTED:
         emit({"systemMessage": FAILED_MESSAGE % status})
+        return
+    lease = usable_lease(printed)
+    if lease is None:
+        emit({"systemMessage": UNREADABLE_LEASE_MESSAGE})
         return
     append_exports([(DEVICE_ID_VARIABLE, lease["device_id"], DEVICE_ID_FORM)])
     emit(context(GRANTED_CONTEXT % dict(lease, device=device_words(lease))))

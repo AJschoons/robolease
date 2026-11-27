@@ -193,6 +193,36 @@ class LeaseLineOutsideItsForms(HookTestCase):
                 self.assertNotIn("New rules", result.stdout)
 
 
+# MARK: - D19 · a lease granted that the hook cannot read is told as leased (rows 39, 40)
+
+class GrantedButUnreadable(HookTestCase):
+    """`robolease` on PATH answers `acquire` with a fixed line and an exit status."""
+
+    def setUp(self):
+        super().setUp()
+        self.project = self.given_project("OrchardApp")
+
+    def message_for(self, line, exit_code):
+        self.given_robolease_answering(line + "\n", exit_code=exit_code)
+        return self.system_message_of(self.session_start(self.payload(self.project)))
+
+    def test_says_a_device_was_leased_with_no_digit_and_no_acquire_text__for_exit_0_and_an_unreadable_line(self):
+        """exit 0 with `granted`, or with a lease whose `device_id` is `$(touch pwned)`, gives one `systemMessage` holding no digit, no word `acquire` printed, and not the failure sentence with status 0 — the session holds a lease, and "leased no device … exited 0" said otherwise (D19; row 39)"""
+        outside = dict(lease(SLOT, "Example Sim 1", 1, owner=OWNER, cwd=str(self.project)), device_id="$(touch pwned)")
+        failure_at_0 = self.message_for("", 5).replace("5", "0")
+        for line, printed_words in (("granted", ("granted",)), (json.dumps(outside), ("touch", "pwned"))):
+            with self.subTest(line=line):
+                message = self.message_for(line, 0)
+
+                self.assertEqual((False, [], False),
+                                 (any(character.isdigit() for character in message),
+                                  [word for word in printed_words if word in message],
+                                  message == failure_at_0), message)
+
+    def test_names_the_exit_status__when_acquire_exits_5(self):
+        """exit 5 gives one `systemMessage` holding `5`, as at the base (D19 "The first case keeps its sentence and its status"; row 40)"""
+        self.assertIn("5", self.message_for("", 5))
+
 # MARK: - R10 · the environment file (D9 as P9 amends it)
 
 class EnvironmentFile(FreeSlotInAProject):

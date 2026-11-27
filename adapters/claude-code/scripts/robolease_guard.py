@@ -1,0 +1,354 @@
+#!/usr/bin/python3
+"""RoboLease's guard for Claude Code: a `PreToolUse` hook, run as `robolease_guard.py` with the
+harness's JSON payload on standard input. It refuses a command aimed at a simulator the session
+does not hold by printing a deny decision, and allows one by printing nothing. It reaches
+RoboLease only by running `robolease status --json` from PATH, and exits 0 whatever happens."""
+import json
+import os
+import re
+import shlex
+import subprocess
+import sys
+
+COMMAND = "robolease"
+SHELL_TOOL = "Bash"
+HOOK_EVENT_NAME = "PreToolUse"
+
+SWITCH_VARIABLE = "ROBOLEASE_GUARD"
+SWITCH_OFF = "off"
+STATUS_TIMEOUT_SEAM = "_ROBOLEASE_GUARD_STATUS_TIMEOUT"
+STATUS_TIMEOUT_SECONDS = 10
+NO_POOL = 4
+LEASED = "leased"
+
+# The same forms as the session-start hook's: only text inside them reaches a reason.
+DEVICE_ID_FORM = re.compile(r"[A-Za-z0-9-]{1,64}")
+OWNER_FORM = re.compile(r"[A-Za-z0-9._:-]{1,128}")
+SIMULATOR_ID_SHAPE = re.compile(r"[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}")
+ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
+
+JUDGED_TOOL_WORDS = ("simctl", "xcodebuild", "simulator", "robolease-admin")
+DEVICE_VARIABLE_WORDS = ("$ROBOLEASE_DEVICE_ID", "${ROBOLEASE_DEVICE_ID}")
+OPAQUE_MARKS = ("$(", "`", "<<", "$'", '$"')
+SEPARATOR_CHARACTERS = "();|&\n"
+PUNCTUATION_CHARACTERS = SEPARATOR_CHARACTERS + "<>"
+GROUPING_WORDS = ("{", "}")
+REDIRECTION_STARTS = "<>"
+REDIRECTION_PREFIXES = ("", "&")
+CONTROL_CHARACTERS = "();\n"
+# Quoted or escaped, an operator is an argument, which the words cannot tell from the operator.
+LITERAL_PUNCTUATION = re.compile(r"(['\"])[();|&<>{}\n]+\1|\\[();|&<>{}]")
+FILE_DESCRIPTOR = re.compile(r"[0-9]+")
+COMMENT_MARK = "#"
+WRAPPERS = ("xcrun", "env", "command", "exec", "time", "nohup", "sudo")
+OPAQUE_COMMANDS = ("eval", "bash", "sh", "zsh", "xargs")
+KILLERS = ("killall", "pkill")
+READING_SUBCOMMANDS = ("list", "help")
+POOL_SUBCOMMANDS = ("create", "clone", "delete", "erase", "rename", "upgrade", "runtime")
+ANY_DEVICE_WORDS = ("booted", "all")
+TEST_ACTIONS = ("test", "test-without-building")
+DESTINATION_FLAG = "-destination"
+GENERIC_DESTINATION = "generic/"
+
+SIMCTL_POOL = "`xcrun simctl` create, clone, delete, erase, rename, upgrade and runtime change the \
+devices the pool is made of, and are the maintainer's."
+SIMCTL_DEVICE = "an `xcrun simctl` command must name a device this session holds, and never `booted`, \
+`all` or another device."
+XCODEBUILD_DESTINATION = "an `xcodebuild` destination must be `id=` a device this session holds, a \
+`generic/` destination or the Mac."
+XCODEBUILD_TEST = "`xcodebuild test` with no `-destination` picks a device itself."
+KILL = "killing a simulator process stops the devices of every session on this machine."
+ADMIN = "`robolease-admin` is the maintainer's command."
+OPAQUE = "the command runs text the guard cannot read, and that text names a simulator tool."
+TOOL_INPUT = "the simulator tool must name a device this session holds as its `udid`."
+
+REFUSED = "RoboLease refused this command: %s"
+HELD_ONE = " This session holds the device %s: aim `xcrun simctl` at that id, and `xcodebuild` at \
+`-destination id=%s`."
+HELD_SEVERAL = " This session holds the devices %s: aim `xcrun simctl` at one of those ids, and \
+`xcodebuild` at `-destination id=<that id>`."
+HELD_NONE = " This session holds no device: `robolease acquire --owner %s` leases one and prints its \
+device_id."
+HELD_NONE_UNNAMED = " This session holds no device it can name."
+RULES = " `robolease rules` prints the rules."
+FAILED = "RoboLease refused this command: its guard failed while reading it." + RULES
+
+
+def main():
+    command = None
+    try:
+        if os.environ.get(SWITCH_VARIABLE, "").lower() == SWITCH_OFF:
+            return 0
+        payload = read_payload()
+        tool_input = None if payload is None else payload.get("tool_input")
+        if not isinstance(tool_input, dict):
+            return 0
+        if payload.get("tool_name") == SHELL_TOOL:
+            command = tool_input.get("command")
+            reason = judge_command(command, payload) if isinstance(command, str) else None
+        else:
+            reason = judge_tool_input(tool_input, payload)
+        if reason is not None:
+            deny(reason)
+    except Exception:
+        if isinstance(command, str) and names_a_judged_tool(command):
+            deny(FAILED)
+    return 0
+
+
+def read_payload():
+    """The payload object on standard input, or None when there is none."""
+    try:
+        document = json.loads(sys.stdin.buffer.read())
+    except (ValueError, RecursionError):
+        return None
+    return document if isinstance(document, dict) else None
+
+
+def deny(reason):
+    document = {"hookSpecificOutput": {"hookEventName": HOOK_EVENT_NAME, "permissionDecision": "deny",
+                                       "permissionDecisionReason": reason}}
+    sys.stdout.write(json.dumps(document) + "\n")
+
+
+def names_a_judged_tool(command):
+    lowered = command.lower()
+    return any(word in lowered for word in JUDGED_TOOL_WORDS)
+
+
+def judge_command(command, payload):
+    """The reason to refuse `command`, or None to allow it."""
+    if not names_a_judged_tool(command):
+        return None
+    held = held_ids(payload)
+    if held is NO_POOL:
+        return None
+    rule = refusal_rule(command, held)
+    return None if rule is None else reason_for(rule, held, owner_of(payload))
+
+
+def judge_tool_input(tool_input, payload):
+    """The reason to refuse a simulator tool's input, or None to allow it; an input with no `udid`
+    and no `device` is allowed before anything is read."""
+    if "udid" not in tool_input and "device" not in tool_input:
+        return None
+    held = held_ids(payload)
+    if held is NO_POOL:
+        return None
+    if "device" not in tool_input and is_held(tool_input.get("udid"), held):
+        return None
+    return reason_for(TOOL_INPUT, held, owner_of(payload))
+
+
+def reason_for(rule, held, owner):
+    if len(held) == 1:
+        instead = HELD_ONE % (held[0], held[0])
+    elif held:
+        instead = HELD_SEVERAL % ", ".join(held)
+    elif owner is not None:
+        instead = HELD_NONE % owner
+    else:
+        instead = HELD_NONE_UNNAMED
+    return REFUSED % rule + instead + RULES
+
+
+# MARK: - What the session holds
+
+def owner_of(payload):
+    owner = payload.get("session_id")
+    return owner if is_in_form(owner, OWNER_FORM) else None
+
+
+def is_in_form(value, form):
+    return isinstance(value, str) and form.fullmatch(value) is not None
+
+
+def held_ids(payload):
+    """NO_POOL when `robolease status` exits 4; else the device ids, in their form, of the slots it
+    shows leased to the payload's session, sorted; none when it cannot say."""
+    status, printed = run_status()
+    if status == NO_POOL:
+        return NO_POOL
+    owner = owner_of(payload)
+    if status != 0 or owner is None:
+        return ()
+    try:
+        report = json.loads(printed)
+    except (ValueError, RecursionError):
+        return ()
+    slots = report.get("slots") if isinstance(report, dict) else None
+    if not isinstance(slots, list):
+        return ()
+    return tuple(sorted({slot["device_id"] for slot in slots
+                         if isinstance(slot, dict) and slot.get("owner") == owner and slot.get("state") == LEASED
+                         and is_in_form(slot.get("device_id"), DEVICE_ID_FORM)}))
+
+
+def run_status():
+    """(exit status, standard output) of `robolease status --json`; (None, None) when it could not
+    run or outlasted its limit."""
+    limit = float(os.environ.get(STATUS_TIMEOUT_SEAM, STATUS_TIMEOUT_SECONDS))
+    try:
+        result = subprocess.run([COMMAND, "status", "--json"], stdin=subprocess.DEVNULL, capture_output=True,
+                                timeout=limit)
+    except (OSError, subprocess.SubprocessError):
+        return None, None
+    return result.returncode, result.stdout
+
+
+def is_held(word, held):
+    """Whether `word` names a held device: a held id in either letter case, or the device variable
+    while one is held."""
+    if not isinstance(word, str):
+        return False
+    return word.lower() in (device.lower() for device in held) or (bool(held) and word in DEVICE_VARIABLE_WORDS)
+
+
+# MARK: - The command text
+
+def refusal_rule(command, held):
+    """The rule that refuses `command`, or None when every segment is allowed."""
+    text = command.replace("\\\n", "")
+    is_opaque = any(mark in text for mark in OPAQUE_MARKS) or LITERAL_PUNCTUATION.search(text) is not None
+    words = None if is_opaque else split_words(text)
+    if words is None:
+        return OPAQUE if mentions_judged_tool(text) else None
+    for segment in segments(words):
+        rule = segment_rule(segment, held) or segment_rule(before_comment(segment), held)
+        if rule is not None:
+            return rule
+    return None
+
+
+def before_comment(segment):
+    """The words before the first that starts `#`: the shell drops the rest when the `#` is not
+    quoted, which the words cannot tell, so both readings are judged."""
+    for index, word in enumerate(segment):
+        if word.startswith(COMMENT_MARK):
+            return segment[:index]
+    return segment
+
+
+def split_words(text):
+    """The words and punctuation of `text` as the shell would split them, or None when its quotes
+    do not balance. A newline is punctuation, and `#` starts no comment."""
+    lexer = shlex.shlex(text, posix=True, punctuation_chars=PUNCTUATION_CHARACTERS)
+    lexer.whitespace = " \t\r"
+    lexer.whitespace_split = True
+    lexer.commenters = ""
+    try:
+        return list(lexer)
+    except ValueError:
+        return None
+
+
+def segments(words):
+    """`words` split at every separator, with each redirection, its target and a file descriptor
+    before it left out. A punctuation word is a redirection from its first `<` or `>`, when nothing
+    but `&` comes before that and no `(`, `)`, `;` or newline after it; any other punctuation word,
+    and a standalone `{` or `}`, also separates."""
+    current = []
+    index = 0
+    while index < len(words):
+        word = words[index]
+        index += 1
+        if word not in GROUPING_WORDS and not is_punctuation(word):
+            current.append(word)
+            continue
+        first = min([word.find(c) for c in REDIRECTION_STARTS if c in word] or [-1])
+        is_redirection = first >= 0 and not any(c in CONTROL_CHARACTERS for c in word[first:])
+        if word in GROUPING_WORDS or not is_redirection or word[:first] not in REDIRECTION_PREFIXES:
+            if current:
+                yield current
+            current = []
+        if not is_redirection:
+            continue
+        if current and FILE_DESCRIPTOR.fullmatch(current[-1]):
+            current.pop()
+        if index < len(words) and not is_punctuation(words[index]):
+            index += 1
+    if current:
+        yield current
+
+
+def is_punctuation(word):
+    return all(c in PUNCTUATION_CHARACTERS for c in word)
+
+
+def mentions_judged_tool(text):
+    lowered = text.lower()
+    return ("simctl" in lowered or "robolease-admin" in lowered
+            or ("xcodebuild" in lowered and ("-destination" in lowered or "test" in lowered))
+            or (any(killer in lowered for killer in KILLERS) and "simulator" in lowered))
+
+
+def command_name(word):
+    return os.path.basename(word).lower()
+
+
+def segment_rule(words, held):
+    """The rule that refuses one segment, or None."""
+    index = 0
+    while index < len(words) and (ASSIGNMENT.match(words[index]) or command_name(words[index]) in WRAPPERS):
+        if command_name(words[index]) in WRAPPERS and index + 1 < len(words) and words[index + 1].startswith("-"):
+            return opaque_rule(words)
+        index += 1
+    if index == len(words):
+        return None
+    name, rest = command_name(words[index]), words[index + 1:]
+    if name in OPAQUE_COMMANDS:
+        return opaque_rule(words)
+    if name == "simctl":
+        return simctl_rule(rest, held)
+    if name == "xcodebuild":
+        return xcodebuild_rule(rest, held)
+    if name in KILLERS:
+        return KILL if any("simulator" in word.lower() for word in rest) else None
+    if name == "robolease-admin":
+        return ADMIN
+    return None
+
+
+def opaque_rule(words):
+    return OPAQUE if mentions_judged_tool(" ".join(words)) else None
+
+
+def simctl_rule(rest, held):
+    if rest and rest[0].startswith("-"):
+        return OPAQUE
+    if not rest or rest[0].lower() in READING_SUBCOMMANDS:
+        return None
+    if rest[0].lower() in POOL_SUBCOMMANDS:
+        return SIMCTL_POOL
+    arguments = rest[1:]
+    if not any(is_held(word, held) for word in arguments):
+        return SIMCTL_DEVICE
+    if any(word.lower() in ANY_DEVICE_WORDS or (SIMULATOR_ID_SHAPE.fullmatch(word) and not is_held(word, held))
+           for word in arguments):
+        return SIMCTL_DEVICE
+    return None
+
+
+def xcodebuild_rule(rest, held):
+    destinations = [rest[index + 1] if index + 1 < len(rest) else ""
+                    for index, word in enumerate(rest) if word == DESTINATION_FLAG]
+    if not destinations:
+        return XCODEBUILD_TEST if any(word in TEST_ACTIONS for word in rest) else None
+    if all(is_allowed_destination(destination, held) for destination in destinations):
+        return None
+    return XCODEBUILD_DESTINATION
+
+
+def is_allowed_destination(destination, held):
+    """Whether a destination names a held id, is generic, or is the Mac."""
+    if destination.startswith(GENERIC_DESTINATION):
+        return True
+    for part in destination.split(","):
+        key, _, value = part.strip().partition("=")
+        if (key == "id" and is_held(value, held)) or (key == "platform" and value.lower() == "macos"):
+            return True
+    return False
+
+
+if __name__ == "__main__":
+    sys.exit(main())

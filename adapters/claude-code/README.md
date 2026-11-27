@@ -1,7 +1,8 @@
 # RoboLease for Claude Code
 
 This adapter gives each Claude Code session that starts in an iOS project one pool simulator, and
-gives it back when the session ends. It is two hooks and a skill:
+gives it back when the session ends, and refuses commands aimed at a simulator the session does
+not hold. It is three hooks and a skill:
 
 - **Session start** runs `robolease acquire` for the session. On a grant, the session is told the
   device's id and how to aim `simctl` and `xcodebuild` at it. When no pool device is free, the
@@ -11,11 +12,14 @@ gives it back when the session ends. It is two hooks and a skill:
   device, and the person sees one message.
 - **Session end** starts `robolease release` for the session, waits for it at most one second,
   and lets it finish on its own after that. Each device it gives back is shut down.
+- **The guard** is set to run before each shell command and each call to the desktop app's simulator
+  tool, and refuses one aimed at a device the session does not hold; see [The guard](#the-guard).
 - **The skill** tells the agent where its device id is and what to do without one.
 
 The hook script reaches RoboLease only by running the `robolease` command. **`robolease` must be
 on the `PATH` that Claude Code runs hooks with**; without it, a session start that would lease
-shows a message, and session end does nothing.
+shows a message, session end does nothing, and the guard refuses every command that touches a
+device.
 
 That Claude Code shows a hook's message to the person, and that the exports below reach the
 session's later shell commands, are Claude Code's, from its documentation; this repository's
@@ -60,6 +64,45 @@ session's later shell commands get them:
 
 `robolease run` sets its own `ROBOLEASE_DEVICE_ID` for the command it wraps.
 
+## The guard
+
+Before a shell command runs, the guard reads it and refuses it when it is aimed at a device the
+session does not hold. It refuses:
+
+- `xcrun simctl` naming no device the session holds, or naming `booted`, `all` or another device's
+  id; and `simctl` `create`, `clone`, `delete`, `erase`, `rename`, `upgrade` and `runtime`, on any
+  device. `simctl list` and `simctl help` run, unless they hold text it cannot read (below).
+- `xcodebuild` with a `-destination` that is not `id=` a held device, a `generic/` destination or
+  the Mac; and `xcodebuild test` with no `-destination`. A plain `xcodebuild build` runs.
+- `killall` or `pkill` of a process named for the simulator, and `robolease-admin`.
+- Text it cannot read, such as `$(…)`, a here-document, `eval` or `bash -c`, when it names one of
+  these tools.
+
+`$ROBOLEASE_DEVICE_ID` counts as a held device while the session holds one. Every command in a
+line joined by `&&`, `;` or `|` is judged, and one refusal refuses the line. `robolease` itself
+runs, `robolease run -- <command>` included, unless it holds text the guard cannot read. For the
+desktop app's simulator tool, a call whose `udid` is a held device runs, and a call naming any
+other `udid` or a `device` is refused.
+
+The refusal says why, and names the device the session holds, or the `acquire` line when it
+holds none; a refusal because the guard itself failed says only that. The guard learns what the
+session holds from `robolease status --json`. When `status` exits 4, because the machine has no
+pool spec or none of its devices is listed, the guard refuses nothing. When it cannot read what
+the session holds, because `robolease` is missing, fails or takes more than 10 seconds, it refuses
+every command that touches a device.
+
+The guard is not access control. It sees only the commands Claude Code routes through the hook,
+and a script, another tool or a command in another form reaches the simulator unseen. A refused
+command it should have allowed can be passed in another form, or the person turns the guard off.
+
+| Variable | Effect |
+|---|---|
+| `ROBOLEASE_GUARD` | `off`, in any letter case, in the guard's environment: the guard refuses nothing. Unset or anything else: it is on |
+
+That a hook's refusal stops the command and is shown to the agent is Claude Code's, from its
+documentation; whether hooks run for the desktop app's simulator tool is not stated in the
+documentation read, and is untested here.
+
 ## The sandbox
 
 An agent that runs `robolease` or `simctl` itself from a sandboxed shell may need the setting
@@ -68,8 +111,8 @@ documented by Claude Code and untested here.
 
 ## Limits
 
-- Leasing is cooperative. A lease keeps other RoboLease users off a device; it does not stop a
-  session from using a device it does not hold.
+- Leasing is cooperative. A lease keeps other RoboLease users off a device, and the guard refuses
+  the commands it can read; neither stops every way a session can use a device it does not hold.
 - A session that is killed gives nothing back at its end. The next `acquire`, `release`,
   `status` or `run` reaps its lease once the session's process is gone, or, when session start
   could not find that process, 12 hours after the session last started. Its device is not

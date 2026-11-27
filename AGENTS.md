@@ -29,8 +29,9 @@ These are the rules for changing it.
 | `robolease/exits.py` | The exit codes every command shares |
 | `robolease/drivers/` | One module per device kind; `ios_simulator.py` reads `xcrun simctl list -j` and runs `simctl shutdown`, `create` and `delete` |
 | `bin/` | Shims that run either command from a checkout with no install |
-| `adapters/claude-code/` | The Claude Code adapter, a plugin: `.claude-plugin/plugin.json`, and `hooks/hooks.json`, which runs the hook script at session start and session end |
+| `adapters/claude-code/` | The Claude Code adapter, a plugin: `.claude-plugin/plugin.json`, and `hooks/hooks.json`, which runs the hook script at session start and session end, and runs the guard script before each shell command or simulator-tool call |
 | `adapters/claude-code/scripts/robolease_hook.py` | The hook script: reads the harness's payload; at session start runs `robolease acquire` by its command name and returns the context block, at session end starts `robolease release` detached; imports nothing from `robolease` |
+| `adapters/claude-code/scripts/robolease_guard.py` | The guard script, a `PreToolUse` hook: refuses a command aimed at a simulator the session does not hold, reading what it holds from `robolease status --json`; allows by printing nothing; imports nothing from `robolease` |
 | `adapters/claude-code/settings-snippet.json` | The same hooks for a `settings.json`, with `/path/to/robolease` for the checkout |
 | `adapters/claude-code/skills/robolease/SKILL.md` | The adapter's skill: where the session's device id is, and what to do without one |
 | `adapters/claude-code/README.md` | The adapter's page: installing it, its variables, its limits |
@@ -41,12 +42,12 @@ These are the rules for changing it.
 | `tests/fake_xcrun.py` | The fake `xcrun` the lease suites put on `PATH`, and `FakeXcrun`, which drives it |
 | `tests/fake_ps.py` | The fake `ps` the lease suites put on `PATH`, and `FakePs`, which sets the start time it reports for a pid |
 | `tests/lease_harness.py` | `LeaseTestCase`: a scratch directory per test, with a fake `xcrun` and a fake `ps`, and `given_spec`, `given_store` and `given_cache` to write a spec, a store and a listing cache into it |
-| `tests/lease_harness.py` → `HookTestCase` | `LeaseTestCase` plus the hook script: a recording `robolease` and `bin/` on `PATH`, an environment file, and `session_start` and `session_end` to run the script with a payload |
+| `tests/lease_harness.py` → `HookTestCase` | `LeaseTestCase` plus the hook script and the guard script: a recording `robolease` and `bin/` on `PATH`, an environment file, `session_start` and `session_end` to run the hook script with a payload, and `guard` and `guard_command` to run the guard with one that `bash_payload` or `tool_payload` builds |
 
 `robolease rules` prints the usage rules for any agent; it reads nothing and names no harness. A
-harness reaches RoboLease only through the commands: the Claude Code hook script runs `robolease`
-from `PATH` as a subprocess, exits 0 whatever happens, and puts on the agent's context only fixed
-text and lease fields it has checked against their forms.
+harness reaches RoboLease only through the commands: the Claude Code hook script and guard script
+run `robolease` from `PATH` as a subprocess, exit 0 whatever happens, and put before the agent only
+fixed text and lease fields they have checked against their forms.
 
 The version lives in `robolease/__init__.py` and nowhere else; `pyproject.toml` reads it from there.
 A new package directory under `robolease/` is added to `packages` in `pyproject.toml`.

@@ -12,6 +12,8 @@ names a unit is written by that unit and does not exist before it; that unit's c
 the row and updates this line. Learning-topics list: none.
 Every `robolease-004-claude-adapter` row of §5, those `robolease-004-claude-adapter-polish` added
 included, verified on 2026-11-27 on a branch based at c72daba.
+Every `robolease-005-guard` row of §5, and the session-start, install-forms and packaging rows it
+changed, verified on 2026-11-27 on a branch based at e3e04ff.
 
 ## 1 · Identity
 
@@ -143,6 +145,14 @@ adds its row:
 | Session start: no free device, the block and a `systemMessage` | `/usr/bin/python3 -m unittest tests.test_session_start_no_free_device` | `robolease-004-claude-adapter` |
 | Session start and end: a NUL in the payload | `/usr/bin/python3 -m unittest tests.test_session_payload_nul` | `robolease-004-claude-adapter` |
 | Session start: the folder made absolute and normal | `/usr/bin/python3 -m unittest tests.test_session_start_folder_normal` | `robolease-004-claude-adapter` |
+| The guard: `simctl` | `/usr/bin/python3 -m unittest tests.test_guard_simctl` | `robolease-005-guard` |
+| The guard: `xcodebuild` | `/usr/bin/python3 -m unittest tests.test_guard_xcodebuild` | `robolease-005-guard` |
+| The guard: `killall`, `pkill`, `robolease` and `robolease-admin` | `/usr/bin/python3 -m unittest tests.test_guard_other_commands` | `robolease-005-guard` |
+| The guard: segments and opaque text | `/usr/bin/python3 -m unittest tests.test_guard_segments` | `robolease-005-guard` |
+| The guard: what it reads before it judges | `/usr/bin/python3 -m unittest tests.test_guard_payload` | `robolease-005-guard` |
+| The guard: what the session holds, and the reason | `/usr/bin/python3 -m unittest tests.test_guard_held_ids` | `robolease-005-guard` |
+| The guard: no pool, and a `status` it cannot read | `/usr/bin/python3 -m unittest tests.test_guard_unreadable_status` | `robolease-005-guard` |
+| The guard: the simulator tool's input | `/usr/bin/python3 -m unittest tests.test_guard_tool_input` | `robolease-005-guard` |
 | Personal-details check, whole tree | `/usr/bin/python3 tools/check_personal_details.py`; the runner also runs it with `--commits main..HEAD` | `robolease-000-bootstrap` |
 
 - **Verdict lines**: `Ran N tests in …` then `OK`, or `FAILED (failures=F, errors=E)`; exit code
