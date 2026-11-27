@@ -1,0 +1,24 @@
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/usr/bin/python3 \"/path/to/robolease/adapters/claude-code/scripts/robolease_hook.py\" session-start"
+          }
+        ]
+      }
+    ],
+    "SessionEnd": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/usr/bin/python3 \"/path/to/robolease/adapters/claude-code/scripts/robolease_hook.py\" session-end"
+          }
+        ]
+      }
+    ]
+  }
+}

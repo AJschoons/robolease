@@ -3,10 +3,18 @@
 
 Run as `ps -o lstart= -p <pid>`, it prints the start time the test set for that pid and exits 0,
 either as fixed text or, like the real `ps`, rendered in the local time its `TZ` gives; or it
-prints nothing and exits 1, as the real `ps` does for a pid it cannot report. It appends
-every call to `calls.jsonl` in the directory `FAKE_PS_DIR` names. A test may switch on a default
-start time, printed for any pid it set nothing for; off, such a pid cannot be reported. The
-suites' sandbox may refuse the real `ps`, so `FakePs.bin_dir` goes first on `PATH`.
+prints nothing and exits 1, as the real `ps` does for a pid it cannot report. A test may switch
+on a default start time, printed for any pid it set nothing for; off, such a pid cannot be
+reported.
+
+Run as `ps -o ppid= -o comm= -p <pid>`, the owner walk's call, it prints the parent pid the test
+set for that pid, whitespace, then its command, which may be a full path and may hold spaces, and
+exits 0; for a pid the test set nothing for, or told to fail, it prints nothing and exits 1. A
+test may block that call for one pid until it lets it go, as `tests/fake_xcrun.py` blocks an
+operation.
+
+It appends every call to `calls.jsonl` in the directory `FAKE_PS_DIR` names. The suites' sandbox
+may refuse the real `ps`, so `FakePs.bin_dir` goes first on `PATH`.
 """
 import json
 import os
@@ -20,6 +28,11 @@ STARTS = "starts"
 STARTED_AT = "started-at"
 DEFAULT_START = "default-start"
 LSTART_FORM = "%a %b %e %H:%M:%S %Y"
+PROCESSES = "processes"
+FAILING = "failing"
+BLOCKS = "blocks"
+BLOCK_POLL_SECONDS = 0.02
+ANCESTRY_OPTIONS = ["-o", "ppid=", "-o", "comm=", "-p"]
 
 
 def pid_asked(argv):
@@ -29,10 +42,38 @@ def pid_asked(argv):
     return None
 
 
+def ancestry_pid_asked(argv):
+    """The pid of `-o ppid= -o comm= -p <pid>`, or None for any other call."""
+    if len(argv) == 6 and argv[:5] == ANCESTRY_OPTIONS and argv[5].isdigit():
+        return argv[5]
+    return None
+
+
+def answer_ancestry(control, pid):
+    """The owner walk's call for `pid`: waits while it is blocked, then prints its parent and
+    command, or nothing with exit 1 when it is failing or was never set."""
+    block = control / BLOCKS / ("%s.block" % pid)
+    if block.exists():
+        (control / BLOCKS / ("%s.waiting" % pid)).write_text("", encoding="utf-8")
+        while block.exists():
+            time.sleep(BLOCK_POLL_SECONDS)
+    if (control / FAILING / pid).exists():
+        return 1
+    entry = control / PROCESSES / pid
+    if not entry.exists():
+        return 1
+    process = json.loads(entry.read_text(encoding="utf-8"))
+    sys.stdout.write("%5d %s\n" % (process["parent"], process["command"]))
+    return 0
+
+
 def answer(control, argv):
     """Records the call, then answers it; returns the exit code."""
     with open(str(control / CALLS), "a", encoding="utf-8") as calls:
         calls.write(json.dumps({"argv": argv, "at": time.time()}) + "\n")
+    ancestor = ancestry_pid_asked(argv)
+    if ancestor is not None:
+        return answer_ancestry(control, ancestor)
     pid = pid_asked(argv)
     if pid is None:
         sys.stderr.write("fake ps: unsupported call %r\n" % (argv,))
@@ -54,13 +95,14 @@ def answer(control, argv):
 
 
 class FakePs:
-    """The test's side: which pids have a readable start time, and what was asked."""
+    """The test's side: which pids have a readable start time, each pid's parent and command for
+    the owner walk, and what was asked."""
 
     def __init__(self, scratch):
         self.control = Path(scratch) / "fake-ps"
         self.bin_dir = Path(scratch) / "fake-ps-bin"
-        (self.control / STARTS).mkdir(parents=True)
-        (self.control / STARTED_AT).mkdir(parents=True)
+        for directory in (STARTS, STARTED_AT, PROCESSES, FAILING, BLOCKS):
+            (self.control / directory).mkdir(parents=True)
         self.bin_dir.mkdir(parents=True)
         wrapper = self.bin_dir / "ps"
         wrapper.write_text('#!/bin/sh\nexec /usr/bin/python3 "%s" "$@"\n' % Path(__file__).resolve(),
@@ -93,12 +135,45 @@ class FakePs:
         if start.exists():
             start.unlink()
 
+    def set_process(self, pid, parent, command):
+        """`ps -o ppid= -o comm= -p <pid>` prints `parent` and `command` and exits 0."""
+        (self.control / PROCESSES / str(pid)).write_text(
+            json.dumps({"parent": parent, "command": command}), encoding="utf-8")
+
+    def set_failing(self, pid):
+        """`ps -o ppid= -o comm= -p <pid>` prints nothing and exits 1, whatever was set for `pid`."""
+        (self.control / FAILING / str(pid)).write_text("", encoding="utf-8")
+
+    def block(self, pid):
+        """The owner walk's call for `pid` waits from now until `release_block`."""
+        (self.control / BLOCKS / ("%d.block" % pid)).write_text("", encoding="utf-8")
+
+    def wait_until_blocked(self, pid, timeout):
+        """True once the owner walk's call for `pid` is waiting on the block."""
+        marker = self.control / BLOCKS / ("%d.waiting" % pid)
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            if marker.exists():
+                return True
+            time.sleep(BLOCK_POLL_SECONDS)
+        return marker.exists()
+
+    def release_block(self, pid):
+        block = self.control / BLOCKS / ("%d.block" % pid)
+        if block.exists():
+            block.unlink()
+
     def calls(self):
         """Every call so far, oldest first, as {"argv": [...], "at": seconds}."""
         path = self.control / CALLS
         if not path.exists():
             return []
         return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+
+    def ancestry_calls(self):
+        """The pid of every owner-walk call so far, oldest first."""
+        return [int(ancestry_pid_asked(call["argv"])) for call in self.calls()
+                if ancestry_pid_asked(call["argv"]) is not None]
 
 
 if __name__ == "__main__":

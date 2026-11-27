@@ -18,7 +18,39 @@ verbs:
   acquire  lease a pool device to an owner and print the lease as one line of JSON
   status   show every slot in the pool and who holds it
   release  give the owner's leases back and shut their devices down
-  run      run a command with pool devices leased to it, given back when it ends"""
+  run      run a command with pool devices leased to it, given back when it ends
+  rules    print the rules for using a leased device"""
+
+RULES = """RoboLease usage rules
+
+Getting a device
+  robolease acquire --owner <owner> leases one pool device to <owner> and prints the lease as
+  one line of JSON, with its device_id, slot, name and runtime. The owner is 1 to 128
+  characters from A-Z a-z 0-9 . _ : - and names who holds the lease; ROBOLEASE_OWNER stands in
+  for --owner. Asking again as the same owner renews the same lease.
+  robolease run -- <command> runs one command with a device leased to it, its id in
+  ROBOLEASE_DEVICE_ID, and gives the device back when the command ends.
+
+Using a device
+  Use only a device you hold, and name it by its id: the id as the device argument of
+  xcrun simctl, and -destination id=<id> for xcodebuild.
+  Never name booted or all as a device, and never run xcrun simctl shutdown all,
+  xcrun simctl erase, or killall Simulator: other agents use devices on this machine.
+
+Giving a device back
+  robolease release --owner <owner> gives back every lease the owner holds and shuts their
+  devices down.
+
+Looking
+  robolease status shows every slot in the pool and who holds it.
+
+When acquire or run exits non-zero
+  Exit 3: no pool device can be leased for the request now. Use no simulator, and tell the
+  person.
+  Exit 4: this machine has no pool spec, or none of its devices is listed. Use no simulator,
+  and tell the person.
+
+robolease-admin is the maintainer's command, not an agent's."""
 
 OWNER_VARIABLE = "ROBOLEASE_OWNER"
 SPEC_VARIABLE = "ROBOLEASE_SPEC"
@@ -26,13 +58,14 @@ STATE_VARIABLE = "ROBOLEASE_STATE_DIR"
 DEFAULT_SPEC = "~/.config/robolease/pool.json"
 DEFAULT_STATE_DIR = "~/.local/state/robolease"
 CLOCK_SEAM = "_ROBOLEASE_NOW"
+AFTER_FETCH_CLOCK_SEAM = "_ROBOLEASE_NOW_AFTER_FETCH"
 SHUTDOWN_TIMEOUT_SEAM = "_ROBOLEASE_SHUTDOWN_TIMEOUT"
 LIST_TIMEOUT_SEAM = "_ROBOLEASE_LIST_TIMEOUT"
 RETRY_WAIT_SEAM = "_ROBOLEASE_LIST_RETRY_WAIT"
 WAIT_POLL_SEAM = "_ROBOLEASE_WAIT_POLL"
 WAIT_POLL_SECONDS = 1
 CONVERGE_COMMAND = "robolease-admin converge"
-VERBS = ("acquire", "status", "release", "run")
+VERBS = ("acquire", "status", "release", "run", "rules")
 DOUBLE_DASH = "--"
 RUN_OWNER_FORM = "run-%d"
 RUN_TIME_LIMIT_SECONDS = 600
@@ -85,6 +118,8 @@ def _runtime(text):
 
 def _parser(verb):
     parser = _Parser(prog="%s %s" % (PROG, verb), add_help=False, allow_abbrev=False)
+    if verb == "rules":
+        return parser
     parser.add_argument("--spec", metavar="PATH")
     parser.add_argument("--listing", metavar="PATH")
     if verb == "acquire":
@@ -128,6 +163,8 @@ def _run_verb(verb, args):
             return release(options)
         if verb == "run":
             return run_command(options)
+        if verb == "rules":
+            return rules()
         return status(options)
     except UsageError as error:
         sys.stderr.write(parser.format_usage())
@@ -184,6 +221,11 @@ def listing_of(options, reuses_fresh_cache):
     cache = listing.read_cache(state_dir())
     if options.listing is not None:
         return listing.supplied(options.listing)
+    return fetched(cache, reuses_fresh_cache)
+
+
+def fetched(cache, reuses_fresh_cache):
+    """A fetch, or `cache` when it is fresh and may be reused."""
     return listing.obtain(cache, now(), reuses_fresh_cache,
                           seconds_from(LIST_TIMEOUT_SEAM, ios_simulator.LIST_TIMEOUT_SECONDS),
                           seconds_from(RETRY_WAIT_SEAM, listing.RETRY_WAIT_SECONDS))
@@ -252,13 +294,24 @@ def settle(options, signals, request, place):
 
 
 def try_once(options, signals, request, place):
-    """One try, reading the spec and the listing as a new command would. Under the lock it reaps,
+    """One try. An abandoned release a pass finds is finished before the try answers, and a
+    request that pass found exhausted is decided once more after it."""
+    while True:
+        outcome, abandoned = one_pass(options, signals, request, place)
+        shut_down_in_turn(in_slot_order(abandoned))
+        if not abandoned or not isinstance(outcome, Refused) or not outcome.is_exhausted:
+            return outcome
+
+
+def one_pass(options, signals, request, place):
+    """One pass, reading the spec and the listing as a new command would. Under the lock it reaps,
     keeps the place's ticket in the queue, and decides the request behind the tickets ahead of it.
-    An exhausted request joins the queue when it may wait: with --wait, for a runtime in the form."""
+    An exhausted request joins the queue when it may wait: with --wait, for a runtime in the form.
+    Returns the outcome and the abandoned releases it stamped, for the caller to finish."""
     path = spec_path(options.spec)
     pool_spec = spec.load(path)
     if pool_spec is None:
-        return Refused(exits.NO_POOL, "No pool spec at %s.\n" % path, False)
+        return Refused(exits.NO_POOL, "No pool spec at %s.\n" % path, False), []
     if place.listed is None or options.listing != listing.STANDARD_INPUT:
         place.listed = listing_of(options, True)
     listed = place.listed
@@ -268,13 +321,13 @@ def try_once(options, signals, request, place):
             with held(signals), store.locked(state_dir()):
                 keep_if_new(listed, now())
         return Refused(exits.NO_POOL, "No pool device found in the listing (listing source: %s).\n"
-                       % listing.NONE, False)
+                       % listing.NONE, False), []
     wanted = pool_spec.default_runtime if options.runtime is None else options.runtime
     may_wait = options.wait is not None and broker.is_runtime(wanted)
     with held(signals), store.locked(state_dir()) as locked_store:
         moment = now()
         keep_if_new(listed, moment)
-        reaped, dropped = tidy(slots, locked_store, moment, request.spared_owner)
+        reaped, dropped, abandoned = tidy(slots, locked_store, moment, request.spared_owner, True)
         if place.ticket is not None:
             rejoin(locked_store.waiters, place.ticket, moment)
         ahead = broker.ahead_of(locked_store.waiters, None if place.ticket is None else place.ticket["ticket"])
@@ -291,20 +344,26 @@ def try_once(options, signals, request, place):
         if isinstance(outcome, broker.Granted) or reaped or dropped or place.ticket is not None:
             locked_store.save()
         if isinstance(outcome, broker.Granted):
-            return outcome
+            return outcome, abandoned
         return Refused(exits.NOTHING_LEASABLE, refusal_message(outcome, slots, locked_store.leases),
-                       isinstance(outcome, broker.Exhausted))
+                       isinstance(outcome, broker.Exhausted)), abandoned
 
 
 def held(signals):
     return contextlib.nullcontext() if signals is None else signals.held()
 
 
-def tidy(slots, locked_store, moment, spared_owner):
+def tidy(slots, locked_store, moment, spared_owner, finishes_abandoned):
     """What every command that opens the store does first: reap, and drop the tickets no waiter
-    polls. Returns the reaped entries and whether a ticket was dropped."""
-    reaped = broker.reap(slots, locked_store.leases, moment, liveness.is_gone, spared_owner)
-    return reaped, broker.drop_unpolled(locked_store.waiters, moment)
+    polls. Returns the reaped entries, whether a ticket was dropped, and the abandoned releases
+    stamped for the caller to finish with `shut_down_in_turn` once it leaves the lock."""
+    reaped, abandoned = broker.reap(slots, locked_store.leases, moment, liveness.is_gone, spared_owner,
+                                    finishes_abandoned)
+    return reaped, broker.drop_unpolled(locked_store.waiters, moment), abandoned
+
+
+def in_slot_order(leases):
+    return sorted(leases, key=lambda lease: lease["slot"])
 
 
 def rejoin(waiters, ticket, moment):
@@ -351,24 +410,53 @@ def slot_lines(slots, leases):
 
 
 def release(options):
-    """Marks the caller's leases releasing, shuts their devices down outside the lock, then removes
-    them: no one can be granted a device while it is shutting down. With no pool known it still
+    """Marks the caller's leases releasing before it fetches a listing, so a stalled fetch still
+    leaves them visibly given back. After the fetch it re-stamps the ones still marked, reaps, and
+    shuts down outside the lock those that remain and any abandoned release it found, removing each
+    after: no one can be granted a device while it is shutting down. With no pool known it still
     releases what the store records."""
     owner = owner_of(options)
     pool_spec = spec.load(spec_path(options.spec))
-    listed = listing.NO_LISTING if pool_spec is None else listing_of(options, True)
+    cache = None if pool_spec is None else listing.read_cache(state_dir())
+    # A supplied listing is read before the mark, so a file it cannot use changes nothing.
+    supplied = None if pool_spec is None or options.listing is None else listing.supplied(options.listing)
+    with store.locked(state_dir()) as locked_store:
+        chosen = broker.held_leases(locked_store.leases, owner, options.slot)
+        mark_given_back(locked_store.leases, chosen, options.no_shutdown, now())
+        if chosen:
+            locked_store.save()
+    if pool_spec is None:
+        listed = listing.NO_LISTING
+    elif supplied is not None:
+        listed = supplied
+    else:
+        listed = fetched(cache, True)
     slots = [] if pool_spec is None else broker.resolve(pool_spec.rows, devices_of(listed))
     with store.locked(state_dir()) as locked_store:
-        moment = now()
+        moment = after_fetch_now()
+        marked = [] if options.no_shutdown else stamp_releasing(locked_store.leases, chosen, moment)
         keep_if_new(listed, moment)
-        reaped, dropped = tidy(slots, locked_store, moment, owner)
-        chosen = broker.held_leases(locked_store.leases, owner, options.slot)
-        mark_given_back(locked_store.leases, chosen, options.no_shutdown, moment)
-        if chosen or reaped or dropped:
+        reaped, dropped, abandoned = tidy(slots, locked_store, moment, owner, True)
+        if marked or reaped or dropped:
             locked_store.save()
-    if not options.no_shutdown:
-        shut_down_in_turn(chosen)
+        remaining = [copy for copy in releasing_copies(locked_store.leases, marked) if copy is not None]
+    shut_down_in_turn(in_slot_order(remaining + abandoned))
     return exits.OK
+
+
+def after_fetch_now():
+    seam = os.environ.get(AFTER_FETCH_CLOCK_SEAM)
+    return now() if seam is None else int(seam)
+
+
+def stamp_releasing(leases, chosen, moment):
+    """Stamps releasing now each of `chosen` still releasing as the same grant, so a fetch that
+    outlasted the abandon limit does not get it reaped; returns those copies. The caller holds the
+    store's lock."""
+    stamped = [copy for copy in releasing_copies(leases, chosen) if copy is not None]
+    for copy in stamped:
+        copy["releasing_at"] = moment
+    return stamped
 
 
 def mark_given_back(leases, chosen, is_without_shutdown, moment):
@@ -384,13 +472,15 @@ def mark_given_back(leases, chosen, is_without_shutdown, moment):
 def shut_down_in_turn(chosen):
     """Shuts down each releasing lease's device in slot order, outside the lock. After each, under
     the lock, that lease is removed and the ones still to shut down are stamped releasing now, so
-    a slow shutdown does not get a later one reaped as abandoned."""
-    for index, lease in enumerate(chosen):
-        ios_simulator.shut_down(lease["device_id"],
+    a slow shutdown does not get a later one reaped as abandoned; a later one no longer stored is
+    not shut down, since its device may already be someone else's."""
+    pending = list(chosen)
+    while pending:
+        ios_simulator.shut_down(pending[0]["device_id"],
                                 seconds_from(SHUTDOWN_TIMEOUT_SEAM, ios_simulator.SHUTDOWN_TIMEOUT_SECONDS))
         with store.locked(state_dir()) as locked_store:
             moment = now()
-            stored = releasing_copies(locked_store.leases, chosen[index:])
+            stored = releasing_copies(locked_store.leases, pending)
             if stored[0] is not None:
                 locked_store.leases.remove(stored[0])
             for later in stored[1:]:
@@ -398,6 +488,7 @@ def shut_down_in_turn(chosen):
                     later["releasing_at"] = moment
             if any(copy is not None for copy in stored):
                 locked_store.save()
+        pending = [lease for lease, copy in zip(pending[1:], stored[1:]) if copy is not None]
 
 
 def releasing_copies(leases, wanted):
@@ -510,6 +601,12 @@ def give_back(granted, is_without_shutdown):
         sys.stderr.write("%s run: could not give back its leases: %s\n" % (PROG, error))
 
 
+def rules():
+    """Prints the usage rules; reads no spec, store, listing or variable."""
+    print(RULES)
+    return exits.OK
+
+
 def status(options):
     path = spec_path(options.spec)
     pool_spec = spec.load(path)
@@ -524,7 +621,7 @@ def status(options):
     with store.locked(state_dir()) as locked_store:
         moment = now()
         keep_if_new(listed, moment)
-        reaped, dropped = tidy(slots, locked_store, moment, None)
+        reaped, dropped, _ = tidy(slots, locked_store, moment, None, False)
         if reaped or dropped:
             locked_store.save()
         leases = list(locked_store.leases)

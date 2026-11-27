@@ -1,0 +1,13 @@
+{
+  "name": "robolease",
+  "owner": {
+    "name": "RoboLease"
+  },
+  "plugins": [
+    {
+      "name": "robolease",
+      "source": "./adapters/claude-code",
+      "description": "Leases a pool iOS simulator to each session that starts in an iOS project, and gives it back when the session ends."
+    }
+  ]
+}

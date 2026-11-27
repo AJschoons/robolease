@@ -1,6 +1,8 @@
 """Reaping inside `status`, `acquire` and `release`: a lease whose device has vanished, whose
-owner is provably gone, whose time limit has passed, or whose release was abandoned is dropped,
-for the first reason that applies, and never shuts its device down.
+owner is provably gone, or whose time limit has passed is dropped, for the first reason that
+applies, and never shuts its device down. A release abandoned for more than 120 seconds is left
+by `status` (004-polish P4) for a finishing command to finish; `tests/test_abandoned_release_*`
+cover the finishing.
 
 Every command runs as `bin/robolease` under `tests.support.scratch_env`, set up by
 `tests/lease_harness.py`. Time is the clock seam, `CLOCK`, never the real clock."""
@@ -216,7 +218,7 @@ class Expired(ReapingPool):
         self.assertKept(seeded)
 
 
-# MARK: - R23 · a `releasing` lease: dropped after 120 seconds or when its device vanished; the owner and expiry checks skip it (D13) — cause G
+# MARK: - R23 · a `releasing` lease: `status` drops it only when its device vanished, and leaves it past 120 seconds (D13; 004-polish P4); the owner and expiry checks skip it — cause G
 
 class ReleasingLease(ReapingPool):
 
@@ -230,11 +232,13 @@ class ReleasingLease(ReapingPool):
 
         self.assertKept(seeded)
 
-    def test_drops_the_lease_as_release_abandoned__at_121_seconds_releasing(self):
-        """a release 121 seconds old was killed: dropped as `release-abandoned` — the slot would be stuck for good (D13)"""
-        self.given_store(self.releasing(since=121))
+    def test_keeps_the_lease_and_shuts_nothing_down__for_status_at_121_seconds_releasing(self):
+        """`status` leaves a release 121 seconds old stored as it was and stops nothing — dropping it with no shutdown leaves its device booted with no record; a finishing command finishes it (004-polish P4 "leave an abandoned release as it is: stored, `releasing`, its `releasing_at` unchanged, not reaped"; U2 accepted-tests table)"""
+        seeded = self.releasing(since=121)
+        self.given_store(seeded)
 
-        self.assertDropped("release-abandoned")
+        self.assertKept(seeded)
+        self.assertEqual([], self.shutdowns())
 
     def test_drops_the_lease_as_vanished__when_a_releasing_leases_device_is_not_listed(self):
         """a releasing lease whose device has vanished is dropped as `vanished` before 120 seconds pass (D13)"""
@@ -277,28 +281,29 @@ class ReapingOrder(ReapingPool):
         self.assertDropped("vanished")
 
 
-# MARK: - R24 · reaping never shuts down, frees the slot in the same call, and is quiet on acquire's stdout (RP13, AQ9, RL9)
+# MARK: - R24 · reaping an owner-gone, expired or vanished lease never shuts down, frees the slot in the same call, and is quiet on acquire's stdout (RP13 as amended by 004-polish P4, AQ9, RL9)
 
 class ReapingEffects(ReapingPool):
 
     def test_records_no_shutdown__when_status_reaps_leases_on_booted_devices(self):
-        """reaping an owner-gone, an expired and an abandoned lease on booted devices shuts none down — only `release` may stop a simulator someone may still use (RP13)"""
+        """`status` reaps an owner-gone and an expired lease on booted devices and shuts neither down, and leaves the abandoned release on slot 3 stored as it was — `status` stops no simulator someone may still use (RP13; 004-polish P4; U2 accepted-tests table)"""
         self.given_devices(sim("Example Sim 1", 1, state="Booted"), sim("Example Sim 2", 2, state="Booted"),
                            sim("Example Sim 3", 3, state="Booted"))
+        abandoned = lease(3, "Example Sim 3", 3, owner=OWNER, clock=CLOCK, state="releasing",
+                          releasing_at=CLOCK - 121)
         self.given_store(
             self.held(1, evidence=pid_evidence(GONE_PID)),
             lease(2, "Example Sim 2", 2, owner=THIRD_OWNER, clock=CLOCK,
                   acquired_at=CLOCK - 43201, renewed_at=CLOCK - 43201),
-            lease(3, "Example Sim 3", 3, owner=OWNER, clock=CLOCK, state="releasing",
-                  releasing_at=CLOCK - 121),
+            abandoned,
         )
 
         result, status = self.status_json()
 
         self.assertEqual(0, result.returncode, result.stderr)
-        self.assertEqual(["owner-gone", "expired", "release-abandoned"],
+        self.assertEqual(["owner-gone", "expired"],
                          [entry.get("reason") for entry in reaped_by_slot(status)])
-        self.assertEqual([], self.shutdowns())
+        self.assertEqual(([], [abandoned]), (self.shutdowns(), self.stored_leases()))
 
     def test_grants_the_reaped_slot__when_its_only_slot_was_held_by_a_gone_owner(self):
         """a slot freed by reaping is granted in the same acquire — the caller would get exit 3 for a slot nobody holds (AQ9)"""

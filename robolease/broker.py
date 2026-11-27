@@ -188,19 +188,29 @@ def ahead_of(waiters, value):
     return queue[:values.index(value)] if value in values else queue
 
 
-def reap(slots, leases, now, owner_is_gone, spared_owner):
+def reap(slots, leases, now, owner_is_gone, spared_owner, finishes_abandoned):
     """Drops from `leases` every lease for the first reason that applies, in the order vanished,
-    owner gone, expired; a releasing lease only as vanished or abandoned. `owner_is_gone(pid,
-    started)` answers for pid evidence. The held lease
-    of `spared_owner`, the caller, is dropped only as vanished: the caller is there to renew it.
-    Never shuts a device down. Returns the `status --json` entries of the drops."""
+    owner gone, expired; a releasing lease only as vanished. `owner_is_gone(pid, started)` answers
+    for pid evidence. The held lease of `spared_owner`, the caller, is dropped only as vanished:
+    the caller is there to renew it.
+    An abandoned release is never dropped here: when `finishes_abandoned` it is stamped releasing
+    now and reported, for the caller to shut its device down and then remove it; otherwise it is
+    left as it is. Never shuts a device down. Returns the `status --json` entries of the leases
+    reaped, and the abandoned leases stamped."""
     reaped = []
+    abandoned = []
     for lease in list(leases):
         reason = reason_to_reap(lease, slots, now, owner_is_gone, spared_owner)
-        if reason is not None:
+        if reason == RELEASE_ABANDONED:
+            if not finishes_abandoned:
+                continue
+            lease["releasing_at"] = now
+            abandoned.append(lease)
+        elif reason is not None:
             leases.remove(lease)
+        if reason is not None:
             reaped.append({"slot": lease["slot"], "owner": lease["owner"], "reason": reason})
-    return reaped
+    return reaped, abandoned
 
 
 def reason_to_reap(lease, slots, now, owner_is_gone, spared_owner):

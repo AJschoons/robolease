@@ -10,6 +10,8 @@ the skill, the adapter — reads it or names Robowright.
 Commands in §2 to §5 verified on 2026-11-26 at 4d18ee7. A row that
 names a unit is written by that unit and does not exist before it; that unit's change re-verifies
 the row and updates this line. Learning-topics list: none.
+Every `robolease-004-claude-adapter` row of §5, those `robolease-004-claude-adapter-polish` added
+included, verified on 2026-11-27 on a branch based at c72daba.
 
 ## 1 · Identity
 
@@ -123,6 +125,24 @@ adds its row:
 | `reap` | `/usr/bin/python3 -m unittest tests.test_reap` | `robolease-003-spec-converge` |
 | The queue the admin verbs save | `/usr/bin/python3 -m unittest tests.test_admin_tickets` | `robolease-003-spec-converge` |
 | A name on two spec rows | `/usr/bin/python3 -m unittest tests.test_shared_row_name` | `robolease-003-spec-converge-polish` |
+| `rules` | `/usr/bin/python3 -m unittest tests.test_rules` | `robolease-004-claude-adapter` |
+| Session start: a payload it cannot use | `/usr/bin/python3 -m unittest tests.test_session_start_payload` | `robolease-004-claude-adapter` |
+| Session start: `ROBOLEASE_AUTO` and detection | `/usr/bin/python3 -m unittest tests.test_session_start_detection` | `robolease-004-claude-adapter` |
+| Session start: the owner walk | `/usr/bin/python3 -m unittest tests.test_session_start_owner_walk` | `robolease-004-claude-adapter` |
+| Session start: a grant, its forms, the environment file | `/usr/bin/python3 -m unittest tests.test_session_start_grant` | `robolease-004-claude-adapter` |
+| Session start: no device, a start that cannot lease | `/usr/bin/python3 -m unittest tests.test_session_start_refusals` | `robolease-004-claude-adapter` |
+| The plugin's manifests | `/usr/bin/python3 -m unittest tests.test_plugin_manifest` | `robolease-004-claude-adapter` |
+| `release` marks before it fetches | `/usr/bin/python3 -m unittest tests.test_release_order` | `robolease-004-claude-adapter` |
+| Session end gives the devices back | `/usr/bin/python3 -m unittest tests.test_session_end_release` | `robolease-004-claude-adapter` |
+| Session end within its wait | `/usr/bin/python3 -m unittest tests.test_session_end_wait` | `robolease-004-claude-adapter` |
+| The install forms, the marketplace file, the skill | `/usr/bin/python3 -m unittest tests.test_install_forms` | `robolease-004-claude-adapter` |
+| An abandoned release finished | `/usr/bin/python3 -m unittest tests.test_abandoned_release_finish` | `robolease-004-claude-adapter` |
+| An abandoned release `status` and `converge` leave | `/usr/bin/python3 -m unittest tests.test_abandoned_release_left` | `robolease-004-claude-adapter` |
+| An abandoned release beside other commands | `/usr/bin/python3 -m unittest tests.test_abandoned_release_concurrent` | `robolease-004-claude-adapter` |
+| Session start: the owner line on every path and the file's last newline | `/usr/bin/python3 -m unittest tests.test_session_start_owner_line` | `robolease-004-claude-adapter` |
+| Session start: no free device, the block and a `systemMessage` | `/usr/bin/python3 -m unittest tests.test_session_start_no_free_device` | `robolease-004-claude-adapter` |
+| Session start and end: a NUL in the payload | `/usr/bin/python3 -m unittest tests.test_session_payload_nul` | `robolease-004-claude-adapter` |
+| Session start: the folder made absolute and normal | `/usr/bin/python3 -m unittest tests.test_session_start_folder_normal` | `robolease-004-claude-adapter` |
 | Personal-details check, whole tree | `/usr/bin/python3 tools/check_personal_details.py`; the runner also runs it with `--commits main..HEAD` | `robolease-000-bootstrap` |
 
 - **Verdict lines**: `Ran N tests in …` then `OK`, or `FAILED (failures=F, errors=E)`; exit code

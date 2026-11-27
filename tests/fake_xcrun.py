@@ -9,8 +9,9 @@ call it receives to `calls.jsonl` there. Any other call, `simctl erase` included
 exit 1. An operation's exit code is `<operation>.exits` (a JSON list, one code per call, the last
 repeated) when that file exists, else `<operation>.exit`, else 0; a `create` or `delete` that exits
 non-zero changes nothing, and one naming a device type, runtime or device the listing lacks, or a
-runtime it marks unavailable, exits 1 as `simctl` does. `<operation>.block` holds any operation.
-A test never runs the real `xcrun`: `FakeXcrun.bin_dir` goes first on `PATH`.
+runtime it marks unavailable, exits 1 as `simctl` does. `<operation>.block` holds any operation;
+`shutdown-<id>.block` holds only the shutdown of device `<id>` (`shutdown_of`). A test never runs
+the real `xcrun`: `FakeXcrun.bin_dir` goes first on `PATH`.
 """
 import json
 import os
@@ -52,11 +53,9 @@ def answer(control, argv):
     if operation is None:
         sys.stderr.write("fake xcrun: unsupported call %r\n" % (argv,))
         return 1
-    block = control / ("%s.block" % operation)
-    if block.exists():
-        (control / ("%s.waiting" % operation)).write_text("", encoding="utf-8")
-        while block.exists():
-            time.sleep(BLOCK_POLL_SECONDS)
+    hold(control, operation)
+    if operation == "shutdown":
+        hold(control, shutdown_of(argv[2]))
     delay = control / ("%s.sleep" % operation)
     if delay.exists():
         time.sleep(float(delay.read_text(encoding="utf-8")))
@@ -72,6 +71,21 @@ def answer(control, argv):
     if operation == "delete" and code == 0:
         return delete(control, argv[2:])
     return code
+
+
+def shutdown_of(udid):
+    """The name `block`, `wait_until_blocked` and `release_block` take to hold the shutdown of
+    device `udid` alone, every other call going through."""
+    return "shutdown-%s" % udid
+
+
+def hold(control, name):
+    """Waits while `<name>.block` exists, having written `<name>.waiting`."""
+    block = control / ("%s.block" % name)
+    if block.exists():
+        (control / ("%s.waiting" % name)).write_text("", encoding="utf-8")
+        while block.exists():
+            time.sleep(BLOCK_POLL_SECONDS)
 
 
 def create(control, arguments):
@@ -294,7 +308,8 @@ class FakeXcrun:
         (self.bin_dir / "xcrun").unlink()
 
     def block(self, operation):
-        """Calls to `operation` wait from now until `release_block`."""
+        """Calls to `operation`, or with `shutdown_of(<id>)` the shutdown of `<id>` alone, wait from
+        now until `release_block`."""
         (self.control / ("%s.block" % operation)).write_text("", encoding="utf-8")
 
     def wait_until_blocked(self, operation, timeout):

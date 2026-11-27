@@ -41,8 +41,9 @@ class StatePool(LeaseTestCase):
 
 class ReadOnlyStateDirectory(StatePool):
     """The state directory holds `leases.lock` and a store with `session-abc`'s lease on slot 1,
-    no listing cache, and may not be written: every verb fetches a listing and fails writing
-    `listing.json` first (U1 "That setup fails on `listing.json` first")."""
+    no listing cache, and may not be written: every verb but `release` fetches a listing and fails
+    writing `listing.json` first (U1 "That setup fails on `listing.json` first"); `release` marks
+    the lease first, so it fails writing `leases.json`."""
 
     def setUp(self):
         super().setUp()
@@ -57,11 +58,11 @@ class ReadOnlyStateDirectory(StatePool):
 
         self.assertCannotWriteError(result, self.cache_path, self.store_before, [])
 
-    def test_exits_5_naming_the_cache_and_leaves_the_store__for_release(self):
-        """`release` of the caller's lease is exit 5 naming `listing.json` (D5 "Every verb")"""
+    def test_exits_5_naming_the_store_and_leaves_it__for_release(self):
+        """`release` of the caller's lease is exit 5 naming `leases.json`: it marks the lease before it fetches, so the store is its first write (D5 "Every verb"; the mark comes first)"""
         result = self.release(OWNER)
 
-        self.assertCannotWriteError(result, self.cache_path, self.store_before, [])
+        self.assertCannotWriteError(result, self.store_path, self.store_before, [])
 
     def test_exits_5_naming_the_cache_and_leaves_the_store__for_status_json(self):
         """`status --json` is exit 5 naming `listing.json` (D5 "Every verb")"""

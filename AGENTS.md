@@ -29,12 +29,24 @@ These are the rules for changing it.
 | `robolease/exits.py` | The exit codes every command shares |
 | `robolease/drivers/` | One module per device kind; `ios_simulator.py` reads `xcrun simctl list -j` and runs `simctl shutdown`, `create` and `delete` |
 | `bin/` | Shims that run either command from a checkout with no install |
+| `adapters/claude-code/` | The Claude Code adapter, a plugin: `.claude-plugin/plugin.json`, and `hooks/hooks.json`, which runs the hook script at session start and session end |
+| `adapters/claude-code/scripts/robolease_hook.py` | The hook script: reads the harness's payload; at session start runs `robolease acquire` by its command name and returns the context block, at session end starts `robolease release` detached; imports nothing from `robolease` |
+| `adapters/claude-code/settings-snippet.json` | The same hooks for a `settings.json`, with `/path/to/robolease` for the checkout |
+| `adapters/claude-code/skills/robolease/SKILL.md` | The adapter's skill: where the session's device id is, and what to do without one |
+| `adapters/claude-code/README.md` | The adapter's page: installing it, its variables, its limits |
+| `.claude-plugin/marketplace.json` | The marketplace file that lists the adapter as the plugin `robolease` |
 | `tools/check_personal_details.py` | The personal-details check |
 | `tests/` | `unittest` suites, `test_*.py`, and the runner `tests/run.sh` |
 | `tests/support.py` | `scratch_env`, the environment every suite's subprocess runs in |
 | `tests/fake_xcrun.py` | The fake `xcrun` the lease suites put on `PATH`, and `FakeXcrun`, which drives it |
 | `tests/fake_ps.py` | The fake `ps` the lease suites put on `PATH`, and `FakePs`, which sets the start time it reports for a pid |
 | `tests/lease_harness.py` | `LeaseTestCase`: a scratch directory per test, with a fake `xcrun` and a fake `ps`, and `given_spec`, `given_store` and `given_cache` to write a spec, a store and a listing cache into it |
+| `tests/lease_harness.py` → `HookTestCase` | `LeaseTestCase` plus the hook script: a recording `robolease` and `bin/` on `PATH`, an environment file, and `session_start` and `session_end` to run the script with a payload |
+
+`robolease rules` prints the usage rules for any agent; it reads nothing and names no harness. A
+harness reaches RoboLease only through the commands: the Claude Code hook script runs `robolease`
+from `PATH` as a subprocess, exits 0 whatever happens, and puts on the agent's context only fixed
+text and lease fields it has checked against their forms.
 
 The version lives in `robolease/__init__.py` and nowhere else; `pyproject.toml` reads it from there.
 A new package directory under `robolease/` is added to `packages` in `pyproject.toml`.
@@ -97,7 +109,16 @@ slot N's lease back whoever holds it, a gone holder's included, shuts down the d
 records unless `--no-shutdown` is given, and names who held it; a slot with no lease is exit 0.
 
 `robolease-admin reap [--spec PATH] [--listing PATH]` reaps as any command does and prints each
-reaped lease's slot, owner and reason; it shuts nothing down and exits 0.
+reaped lease's slot, owner and reason, and exits 0. The only device it shuts down is that of a
+release cut short, below.
+
+A `release` cut short leaves its lease `releasing`. Once it has been so for more than 120 seconds,
+the next `acquire`, `run`, `release`, `robolease-admin release --force` or `robolease-admin reap`
+that reaches the store finishes it: it shuts that lease's device down, `--no-shutdown` or not, and
+then frees the slot. A `release --force` of that lease's own slot takes it back as above
+instead. `status` and `robolease-admin converge` leave such a lease for one of those, and
+converge never deletes its device. A `releasing` lease whose device is no longer listed is
+dropped as `vanished`, with no shutdown, by any command.
 
 `robolease run [--devices N] [--runtime R] [--wait SECONDS] [--ttl SECONDS] [--no-shutdown]
 [--spec PATH] [--listing PATH] -- command [argument…]` leases N pool devices, 1 by default, to the wrapper and

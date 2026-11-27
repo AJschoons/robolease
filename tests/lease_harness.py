@@ -5,6 +5,7 @@ fake `ps`, and `bin/robolease` and `bin/robolease-admin` run against them as sub
 Not a suite: `tests/run.sh` runs `tests/test_*.py` only.
 """
 import fcntl
+import importlib.util
 import json
 import os
 import re
@@ -82,6 +83,52 @@ UNKNOWN_SIZE_LINE = re.compile("unknown", re.IGNORECASE)
 
 # `given_spec` writes no `bloat_gb` key unless one is given; any JSON value may be (D11).
 ABSENT = object()
+
+# The adapter's hook script, run as the harness runs it: `/usr/bin/python3 <script> <event>` with
+# the payload on standard input. Its owner walk's per-call limit is an undocumented seam
+# ("All units"); the rest are the variables the brief names.
+HOOK_SCRIPT = ROOT / "adapters" / "claude-code" / "scripts" / "robolease_hook.py"
+HOOK_PS_LIMIT_SEAM = "_ROBOLEASE_HOOK_PS_TIMEOUT"
+ENV_FILE_VARIABLE = "CLAUDE_ENV_FILE"
+AUTO_VARIABLE = "ROBOLEASE_AUTO"
+RUNTIME_VARIABLE = "ROBOLEASE_RUNTIME"
+SPEC_VARIABLE = "ROBOLEASE_SPEC"
+EARLIER_ENV_LINE = "export EXAMPLE_EARLIER=1"
+FIRST_ANCESTOR_PID = 4101
+
+# Session end (U2): the event's argument, and the hook script's wait for the release it starts, an
+# undocumented seam in seconds like `cli.py`'s (D12; "All units"). `release`'s clock reading under
+# the lock after its fetch is the second seam: integer seconds, read by `release` only (D11).
+SESSION_END_EVENT = "session-end"
+HOOK_END_WAIT_SEAM = "_ROBOLEASE_HOOK_END_WAIT"
+AFTER_FETCH_CLOCK_SEAM = "_ROBOLEASE_NOW_AFTER_FETCH"
+
+# A `robolease` put first on PATH for the hook script: it records each argument list, then runs
+# the checkout's `bin/robolease` with it; or, told to, answers with fixed output instead.
+RECORDER_SOURCE = """#!/usr/bin/python3
+import json
+import os
+import sys
+
+CONTROL = %(control)r
+ROBOLEASE = %(robolease)r
+
+with open(os.path.join(CONTROL, "calls.jsonl"), "a", encoding="utf-8") as calls:
+    calls.write(json.dumps(sys.argv[1:]) + "\\n")
+answer = os.path.join(CONTROL, "answer.json")
+if os.path.exists(answer):
+    with open(answer, encoding="utf-8") as source:
+        reply = json.load(source)
+    sys.stdout.write(reply["stdout"])
+    sys.stderr.write(reply["stderr"])
+    sys.exit(reply["exit"])
+extra = os.path.join(CONTROL, "stderr.txt")
+if os.path.exists(extra):
+    with open(extra, encoding="utf-8") as source:
+        sys.stderr.write(source.read())
+    sys.stderr.flush()
+os.execv(ROBOLEASE, [ROBOLEASE] + sys.argv[1:])
+"""
 
 
 def device_id(n):
@@ -877,6 +924,254 @@ class LeaseTestCase(unittest.TestCase):
         """Whole seconds since the epoch, taken during the call."""
         self.assertIs(int, type(value), value)
         self.assertTrue(before <= value <= after + 1, "%r not within [%r, %r]" % (value, before, after + 1))
+
+
+def load_hook_script():
+    """The hook script loaded in this process from its path, as a module; loading runs nothing."""
+    spec = importlib.util.spec_from_file_location("robolease_hook", str(HOOK_SCRIPT))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def options_of(argv):
+    """An `acquire` argument list's flags, each with its value: {"--owner": "session-abc", ...}."""
+    flags, values = argv[1::2], argv[2::2]
+    if len(flags) != len(values):
+        raise AssertionError("a flag has no value: %r" % (argv,))
+    return dict(zip(flags, values))
+
+
+class HookTestCase(LeaseTestCase):
+    """`LeaseTestCase` plus the hook script: a recording `robolease` and the checkout's `bin/` on
+    PATH, the spec named by ROBOLEASE_SPEC, and an environment file that already holds one line."""
+
+    def setUp(self):
+        super().setUp()
+        self.recorder_control = self.scratch / "robolease-calls"
+        self.recorder_bin = self.scratch / "robolease-bin"
+        self.recorder_control.mkdir()
+        self.recorder_bin.mkdir()
+        recorder = self.recorder_bin / "robolease"
+        recorder.write_text(RECORDER_SOURCE % {"control": str(self.recorder_control),
+                                               "robolease": str(ROBOLEASE)}, encoding="utf-8")
+        recorder.chmod(0o755)
+        self.env_file = self.scratch / "session-env"
+        self.env_file.write_text(EARLIER_ENV_LINE + "\n", encoding="utf-8")
+
+    # MARK: Given
+
+    def given_project(self, *parts, marker="App.xcodeproj"):
+        """A folder under the work folder holding `marker`: a folder, or a file for Package.swift."""
+        folder = self.given_folder(*parts)
+        if marker == "Package.swift":
+            (folder / marker).write_text("// swift-tools-version:5.9\n", encoding="utf-8")
+        else:
+            (folder / marker).mkdir()
+        return folder
+
+    def given_unlistable(self, folder):
+        """`folder` may be entered but not listed, until the test ends."""
+        os.chmod(str(folder), 0o111)
+        self.addCleanup(os.chmod, str(folder), 0o755)
+
+    def given_ancestors(self, *commands):
+        """The hook script's ancestors as the fake `ps` reports them, nearest first: its parent,
+        this test's own process, runs `commands[0]`, that one's parent `commands[1]`, and so on;
+        the last one's parent is process 1. Returns their pids, nearest first."""
+        pids = [os.getpid()] + [FIRST_ANCESTOR_PID + index for index in range(len(commands) - 1)]
+        parents = pids[1:] + [1]
+        for pid, parent, command in zip(pids, parents, commands):
+            self.ps.set_process(pid, parent, command)
+        return pids
+
+    def given_ps_limit(self, seconds):
+        """Each of the owner walk's `ps` calls is given `seconds`, not 5 (the walk's seam)."""
+        self.seams[HOOK_PS_LIMIT_SEAM] = str(seconds)
+
+    def given_acquire_stderr(self, text):
+        """The recording `robolease` writes `text` to standard error, then runs the real one."""
+        (self.recorder_control / "stderr.txt").write_text(text, encoding="utf-8")
+
+    def given_robolease_answering(self, stdout, exit_code=0, stderr=""):
+        """The recording `robolease` prints `stdout` and exits `exit_code`, running nothing."""
+        (self.recorder_control / "answer.json").write_text(
+            json.dumps({"stdout": stdout, "stderr": stderr, "exit": exit_code}), encoding="utf-8")
+
+    def given_env_file_text(self, text):
+        """The environment file holds exactly `text`, in place of its one line and newline."""
+        self.env_file.write_text(text, encoding="utf-8")
+
+    def given_end_wait(self, seconds):
+        """Session end waits at most `seconds`, not 1, for the release it starts (D12's seam)."""
+        self.seams[HOOK_END_WAIT_SEAM] = str(seconds)
+
+    def given_default_end_wait(self):
+        """Session end waits its own 1 second (D12)."""
+        self.seams.pop(HOOK_END_WAIT_SEAM, None)
+
+    # MARK: When
+
+    def hook_env(self, **variables):
+        """`env()` plus the recording `robolease` and `bin/` on PATH, ROBOLEASE_SPEC naming the
+        scratch spec, and CLAUDE_ENV_FILE naming the scratch environment file; a variable given
+        as None is removed."""
+        env = self.env()
+        env["PATH"] = ":".join([str(self.recorder_bin), str(ROOT / "bin"), env["PATH"]])
+        env[SPEC_VARIABLE] = str(self.spec_path)
+        env[ENV_FILE_VARIABLE] = str(self.env_file)
+        for name, value in variables.items():
+            if value is None:
+                env.pop(name, None)
+            else:
+                env[name] = value
+        return env
+
+    def hook_env_without_robolease(self, **variables):
+        """`hook_env()` with no `robolease` anywhere on PATH."""
+        env = self.hook_env(**variables)
+        env["PATH"] = ":".join(part for part in env["PATH"].split(":")
+                               if part not in (str(self.recorder_bin), str(ROOT / "bin")))
+        return env
+
+    @staticmethod
+    def payload(folder=None, owner=OWNER):
+        """A session-start payload for `owner`, its `cwd` `folder` when one is given."""
+        document = {"session_id": owner, "hook_event_name": "SessionStart", "source": "startup"}
+        if folder is not None:
+            document["cwd"] = str(folder)
+        return document
+
+    def session_start(self, payload, env=None, cwd=None):
+        """`/usr/bin/python3 <hook script> session-start` with `payload` on standard input: a
+        document, sent as JSON, or text sent as it is. Its working folder is the work folder."""
+        text = payload if isinstance(payload, str) else json.dumps(payload)
+        return subprocess.run(
+            [PYTHON, str(HOOK_SCRIPT), "session-start"],
+            cwd=str(self.work if cwd is None else cwd),
+            env=self.hook_env() if env is None else env,
+            input=text,
+            capture_output=True,
+            text=True,
+            timeout=TIMEOUT,
+        )
+
+    @staticmethod
+    def end_payload(owner=OWNER, folder=None):
+        """A session-end payload for `owner`, its `cwd` `folder` when one is given."""
+        document = {"session_id": owner, "hook_event_name": "SessionEnd", "reason": "other"}
+        if folder is not None:
+            document["cwd"] = str(folder)
+        return document
+
+    def session_end(self, payload, env=None, cwd=None):
+        """`/usr/bin/python3 <hook script> session-end` with `payload` on standard input: a
+        document, sent as JSON, or text sent as it is. Its working folder is the work folder."""
+        text = payload if isinstance(payload, str) else json.dumps(payload)
+        return subprocess.run(
+            [PYTHON, str(HOOK_SCRIPT), SESSION_END_EVENT],
+            cwd=str(self.work if cwd is None else cwd),
+            env=self.hook_env() if env is None else env,
+            input=text,
+            capture_output=True,
+            text=True,
+            timeout=TIMEOUT,
+        )
+
+    def session_end_within(self, payload, seconds, env=None, own_group=False):
+        """Session end as `session_end` runs it, failing the test unless the hook script has exited
+        and its standard output and error have closed within `seconds` of its start: a harness
+        waits on all three. With `own_group` it leads a process group of its own. Returns (exit
+        code, stdout, stderr, its pid)."""
+        text = payload if isinstance(payload, str) else json.dumps(payload)
+        process = subprocess.Popen(
+            [PYTHON, str(HOOK_SCRIPT), SESSION_END_EVENT],
+            cwd=str(self.work),
+            env=self.hook_env() if env is None else env,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            start_new_session=own_group,
+        )
+        self.addCleanup(self._abandon, process)
+        try:
+            stdout, stderr = process.communicate(text, timeout=seconds)
+        except subprocess.TimeoutExpired:
+            self.fail("session end had not exited and closed its output %s s after it started" % seconds)
+        return process.returncode, stdout, stderr, process.pid
+
+    @staticmethod
+    def _abandon(process):
+        """Kills `process` if it still runs and closes its pipes without reading them: a release it
+        started may hold them while a fake is blocked."""
+        if process.poll() is None:
+            process.kill()
+            process.wait()
+        for stream in (process.stdin, process.stdout, process.stderr):
+            if stream is not None and not stream.closed:
+                stream.close()
+
+    def let_blocked_release_finish(self, operation, owner=OWNER):
+        """Unblocks the fake's `operation` and, when session end started a release, waits until the
+        store holds no lease for `owner`, so no release outlives the scratch directory."""
+        self.fake.release_block(operation)
+        if self.release_calls():
+            self.wait_until(lambda: not self.stored_leases_of(owner),
+                            "the started release to give back %s's leases" % owner)
+
+    # MARK: Then
+
+    def release_calls(self):
+        """Every argument list the hook script ran `robolease release` with, oldest first."""
+        return [argv for argv in self.robolease_calls() if argv[:1] == ["release"]]
+
+    def printed_object(self, result):
+        """Standard output parsed: it must be exactly one JSON object."""
+        try:
+            document = json.loads(result.stdout)
+        except ValueError:
+            self.fail("stdout is not one JSON object: %r (stderr %r)" % (result.stdout, result.stderr))
+        self.assertIsInstance(document, dict, result.stdout)
+        return document
+
+    def context_of(self, result):
+        """`hookSpecificOutput.additionalContext` of the one printed object."""
+        output = self.printed_object(result).get("hookSpecificOutput")
+        self.assertIsInstance(output, dict, result.stdout)
+        context = output.get("additionalContext")
+        self.assertIsInstance(context, str, result.stdout)
+        return context
+
+    def system_message_of(self, result):
+        """D7's refusal: exit 0, one printed object with no `hookSpecificOutput`, and a
+        `systemMessage` that is text. Returns the message."""
+        self.assertEqual(0, result.returncode, result.stderr)
+        document = self.printed_object(result)
+        self.assertNotIn("hookSpecificOutput", document)
+        message = document.get("systemMessage")
+        self.assertIsInstance(message, str, result.stdout)
+        self.assertTrue(message.strip(), result.stdout)
+        return message
+
+    def robolease_calls(self):
+        """Every argument list the hook script ran `robolease` with, oldest first."""
+        path = self.recorder_control / "calls.jsonl"
+        if not path.exists():
+            return []
+        return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+
+    def acquire_calls(self):
+        return [argv for argv in self.robolease_calls() if argv[:1] == ["acquire"]]
+
+    def lease_held_by(self, owner=OWNER):
+        """The one stored lease `owner` holds; fails the test when there is none."""
+        held = self.stored_lease_of(owner)
+        self.assertIsNotNone(held, "no lease for %s in %r" % (owner, self.stored_leases()))
+        return held
+
+    def env_file_lines(self):
+        return self.env_file.read_text(encoding="utf-8").splitlines()
 
 
 def reaped_by_slot(status):

@@ -14,7 +14,10 @@ ROOT = Path(__file__).resolve().parent.parent
 TOOL_WORD = "robo" + "wright"
 HOOK_PATH = ".claude/" + TOOL_WORD + "/project.md"
 
-SHIMS = ("bin/robolease", "bin/robolease-admin")
+# The hook script is run by the harness with the system interpreter, as the shims are (D1).
+HOOK_SCRIPT = "adapters/claude-code/scripts/robolease_hook.py"
+
+SHIMS = ("bin/robolease", "bin/robolease-admin", HOOK_SCRIPT)
 
 SCRIPTS = (
     "bin/robolease",
@@ -24,6 +27,7 @@ SCRIPTS = (
     "robolease/__init__.py",
     "robolease/cli.py",
     "robolease/admin.py",
+    HOOK_SCRIPT,
 )
 
 # A `python3` not preceded by `/usr/bin/`.

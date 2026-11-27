@@ -15,7 +15,7 @@ verbs:
             and with --check only whether they do
   init      write a starter spec where none is; --prefix TEXT adopts devices named TEXT <n>
   release   with --force --slot N, take slot N's lease back from whoever holds it
-  reap      drop the leases whose holders are gone, and say which"""
+  reap      drop the leases whose holders are gone, finish the releases cut short, and say which"""
 VERBS = ("converge", "init", "release", "reap")
 INIT_COMMAND = "robolease-admin init"
 CONVERGE_COMMAND = "robolease-admin converge"
@@ -101,7 +101,7 @@ def converge_pool(options):
         holders = {lease["device_id"]: lease["owner"] for lease in locked_store.leases}
         moment = cli.now()
         listing.write_cache(cli.state_dir(), document, moment)
-        reaped, dropped = cli.tidy(slots, locked_store, moment, None)
+        reaped, dropped, _ = cli.tidy(slots, locked_store, moment, None, False)
         if reaped or dropped:
             locked_store.save()
         kept_holders = {lease["device_id"]: lease["owner"] for lease in locked_store.leases}
@@ -281,7 +281,8 @@ def write_starter_spec(options):
 def force_release(options):
     """Takes slot N's lease back whoever holds it and whatever its state: it is set aside under
     the lock before this command reaps, so a gone holder's device is still shut down, then marked
-    releasing, shut down outside the lock, and removed."""
+    releasing, shut down outside the lock, and removed. An abandoned release on another slot is
+    finished too, `--no-shutdown` or not."""
     if not options.force or options.slot is None:
         raise UsageError("release takes a slot's lease back only with --force and --slot N")
     pool_spec = spec.load(cli.spec_path(options.spec))
@@ -293,15 +294,14 @@ def force_release(options):
         chosen = [lease for lease in locked_store.leases if lease["slot"] == options.slot]
         for lease in chosen:
             locked_store.leases.remove(lease)
-        reaped, dropped = cli.tidy(slots, locked_store, moment, None)
+        reaped, dropped, abandoned = cli.tidy(slots, locked_store, moment, None, True)
         if not options.no_shutdown:
             for lease in chosen:
                 lease.update(state=broker.RELEASING, releasing_at=moment)
                 locked_store.leases.append(lease)
         if chosen or reaped or dropped:
             locked_store.save()
-    if not options.no_shutdown:
-        cli.shut_down_in_turn(chosen)
+    cli.shut_down_in_turn(cli.in_slot_order(([] if options.no_shutdown else chosen) + abandoned))
     if not chosen:
         print("Slot %d has no lease; nothing was released." % options.slot)
     for lease in chosen:
@@ -311,16 +311,17 @@ def force_release(options):
 
 def reap(options):
     """Reaps as every command does, from the spec and listing `status` would use, and says what it
-    dropped. Shuts nothing down."""
+    reaped. Shuts down only the devices of the abandoned releases it finishes."""
     pool_spec = spec.load(cli.spec_path(options.spec))
     listed = listing.NO_LISTING if pool_spec is None else cli.listing_of(options, False)
     slots = [] if pool_spec is None else broker.resolve(pool_spec.rows, cli.devices_of(listed))
     with store.locked(cli.state_dir()) as locked_store:
         moment = cli.now()
         cli.keep_if_new(listed, moment)
-        reaped, dropped = cli.tidy(slots, locked_store, moment, None)
+        reaped, dropped, abandoned = cli.tidy(slots, locked_store, moment, None, True)
         if reaped or dropped:
             locked_store.save()
+    cli.shut_down_in_turn(cli.in_slot_order(abandoned))
     if not reaped:
         print("Nothing to reap.")
     for entry in reaped:

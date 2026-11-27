@@ -1,7 +1,9 @@
 """`robolease-admin reap` (D14; RC1, RC2): it reaps as every command does, prints one line per
-dropped lease with its slot, owner and reason, or that there was nothing to reap, exits 0, and shuts
-nothing down. Its spec and listing come as `status`'s do, the cache included; with no spec it
-reaps from the store alone.
+dropped lease with its slot, owner and reason, or that there was nothing to reap, and exits 0. It
+shuts down no device of a lease it reaps as `owner-gone`, `expired` or `vanished`; a release
+abandoned for more than 120 seconds it finishes, shutting its device down (004-polish P3, P5).
+Its spec and listing come as `status`'s do, the cache included; with no spec it reaps from the
+store alone.
 
 Every command runs as `bin/robolease-admin` under `tests.support.scratch_env`, set up by
 `tests/lease_harness.py`. Now is the clock seam, `CLOCK`."""
@@ -9,8 +11,8 @@ import re
 import unittest
 
 from tests.lease_harness import (
-    CLOCK, GONE_PID, OTHER_OWNER, OWNER, LeaseTestCase, both_streams, lease, pid_evidence, row, sim,
-    slot_lines_with,
+    CLOCK, GONE_PID, OTHER_OWNER, OWNER, LeaseTestCase, both_streams, device_id, lease, pid_evidence, row,
+    sim, slot_lines_with,
 )
 
 NOTHING = re.compile(r"\bnothing\b", re.IGNORECASE)
@@ -82,7 +84,7 @@ class NothingToReap(ReapPool):
         self.assertRegex(both_streams(result), NOTHING)
 
 
-# MARK: - R14 · every reason is printed, and none shuts a device down (D14; 001's D13)
+# MARK: - R14 · every reason is printed; only `release-abandoned` shuts a device down (D14; 001's D13; 004-polish P3, P5)
 
 class OtherReasons(ReapPool):
 
@@ -95,15 +97,15 @@ class OtherReasons(ReapPool):
         self.assertTrue(slot_lines_with(both_streams(result), 2, OTHER_OWNER, "vanished"), both_streams(result))
         self.assertEqual([self.mine], self.stored_leases())
 
-    def test_prints_release_abandoned_and_shuts_nothing_down__for_a_release_abandoned_121_seconds_ago(self):
-        """a `releasing` lease past 120 s is dropped as `release-abandoned`, and its device is not shut down even though its release never finished — reap shuts nothing down (D14 "It shuts nothing down"; 001's D13 "greater than 120 seconds"; 001's Formats `release-abandoned`)"""
+    def test_prints_release_abandoned_and_shuts_its_device_down__for_a_release_abandoned_121_seconds_ago(self):
+        """a `releasing` lease past 120 s is finished: `<2>` shut down once, the lease removed, and the line names slot 2, `session-def` and `release-abandoned` — the release that died never shut its device down (004-polish P3 "the reaper of a `releasing` lease shuts its device down", P5 "prints its `reaped slot N (owner): release-abandoned` line for a release it finished"; 001's D13 "greater than 120 seconds")"""
         self.given_store(self.mine, lease(2, "Example Sim 2", 2, owner=OTHER_OWNER, state="releasing",
                                           releasing_at=CLOCK - 121, clock=CLOCK))
 
         result = self.reap()
 
         self.assertTrue(slot_lines_with(both_streams(result), 2, OTHER_OWNER, "release-abandoned"), both_streams(result))
-        self.assertEqual(([self.mine], []), (self.stored_leases(), self.shutdowns()))
+        self.assertEqual(([self.mine], [device_id(2)]), (self.stored_leases(), self.shutdowns()))
 
 
 # MARK: - R15 · its spec and listing come as `status`'s do; with no spec, the store alone (D14)
