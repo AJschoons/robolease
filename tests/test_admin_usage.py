@@ -1,4 +1,4 @@
-"""`robolease-admin`'s lines (D2, D3): `--help` names the four verbs, and a `release`, `init` or
+"""`robolease-admin`'s lines (D2, D3): `--help` names the six verbs, and a `release`, `init` or
 `reap` line the verb does not take is exit 2 before the store, the spec or a simulator is touched.
 
 `converge`'s own lines are in `test_converge_usage`.
@@ -12,18 +12,18 @@ from tests.lease_harness import (
     CLOCK, GONE_PID, OTHER_OWNER, OWNER, LeaseTestCase, contents_of, lease, pid_evidence, row, sim,
 )
 
-VERB_WORDS = re.compile(r"\b(converge|init|release|reap)\b")
+VERB_WORDS = re.compile(r"\b(converge|init|release|reap|reserve|unreserve)\b")
 
 
-# MARK: - R1 · `--help` names the four verbs (D2)
+# MARK: - R1 · `--help` names the six verbs (D2; 006-reserve row 33)
 
 class AdminHelp(LeaseTestCase):
 
-    def test_names_converge_init_release_and_reap__in_robolease_admin_help(self):
-        """`--help` names all four verbs — a maintainer has no other way to learn `init`, `release` or `reap` exist (D2 "`--help` names the four verbs")"""
+    def test_names_converge_init_release_reap_reserve_and_unreserve__in_robolease_admin_help(self):
+        """`--help` names all six verbs — a maintainer has no other way to learn `init`, `release`, `reap`, `reserve` or `unreserve` exist (D2 "`--help` names the four verbs"; 006-reserve row 33 "names `converge`, `init`, `release`, `reap`, `reserve` and `unreserve`")"""
         result = self.admin("--help")
 
-        self.assertEqual((0, ["converge", "init", "reap", "release"]),
+        self.assertEqual((0, ["converge", "init", "reap", "release", "reserve", "unreserve"]),
                          (result.returncode, sorted(set(VERB_WORDS.findall(result.stdout)))), result.stderr)
 
 

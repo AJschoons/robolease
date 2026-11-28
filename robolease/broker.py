@@ -9,6 +9,7 @@ from robolease.files import is_integer
 
 LEASE_SCHEMA = 1
 TICKET_SCHEMA = 1
+RESERVATION_SCHEMA = 1
 REPORT_SCHEMA = 1
 DEFAULT_TIME_LIMIT_SECONDS = 43200
 
@@ -18,6 +19,7 @@ FREE = "free"
 LEASED = "leased"
 MISSING = "missing"
 AMBIGUOUS = "ambiguous"
+RESERVED = "reserved"
 
 PID_EVIDENCE = "pid"
 TIME_LIMIT_EVIDENCE = "ttl"
@@ -37,10 +39,11 @@ OWNER_FORM = re.compile(r"[A-Za-z0-9._:-]{1,128}")
 STARTED_FORM = re.compile(r"[A-Za-z0-9 :]{1,64}")  # what `ps -o lstart=` prints in the C locale
 RUNTIME_FORM = re.compile(r"[A-Za-z0-9 ._-]{1,64}")
 TICKET_FORM = re.compile(r"[A-Za-z0-9-]{1,64}")
+NOTE_FORM = re.compile(r"[ -~]{1,80}")
 UNSAFE_IN_FOLDER = re.compile(r"[^A-Za-z0-9._-]")
 UNREADABLE_FOLDER = "?"
 
-Slot = collections.namedtuple("Slot", "row matches is_ambiguous")
+Slot = collections.namedtuple("Slot", "row matches is_ambiguous reservation")
 Granted = collections.namedtuple("Granted", "lease")
 Exhausted = collections.namedtuple("Exhausted", "runtime ahead")
 Unmeetable = collections.namedtuple("Unmeetable", "runtime leasable")
@@ -57,8 +60,14 @@ def resolve(rows, devices):
     rows_per_device = collections.Counter(device.device_id
                                           for found in matches_by_row for device in found)
     return [Slot(row, found,
-                 len(found) > 1 or any(rows_per_device[device.device_id] > 1 for device in found))
+                 len(found) > 1 or any(rows_per_device[device.device_id] > 1 for device in found), None)
             for row, found in zip(rows, matches_by_row)]
+
+
+def with_reservations(slots, reservations):
+    """`slots`, each carrying the stored reservation on its slot number, or None."""
+    by_slot = {one["slot"]: one for one in reservations}
+    return [slot._replace(reservation=by_slot.get(slot.row.slot)) for slot in slots]
 
 
 def matches(row, device):
@@ -91,6 +100,8 @@ def lease_of(slot, leases):
 
 
 def state_of(slot, leases):
+    if slot.reservation is not None:
+        return RESERVED
     if not slot.matches:
         return MISSING
     if slot.is_ambiguous:
@@ -161,6 +172,23 @@ def is_ticket(value):
     return (value["schema"] == TICKET_SCHEMA and TICKET_FORM.fullmatch(value["ticket"]) is not None
             and is_owner(value["owner"]) and is_runtime(value["runtime"]) and value["devices"] >= 1
             and value["queued_at"] >= 0 and value["polled_at"] >= 0)
+
+
+def is_reservation(value):
+    """Whether a stored reservation has the version-1 shape: every field present, with its type and form."""
+    if not isinstance(value, dict) or not all(is_integer(value.get(field)) for field in ("schema", "slot", "reserved_at")):
+        return False
+    note = value.get("note", False)
+    return (value["schema"] == RESERVATION_SCHEMA and value["slot"] >= 1 and value["reserved_at"] >= 0
+            and (note is None or (isinstance(note, str) and is_note(note))))
+
+
+def is_note(text):
+    return NOTE_FORM.fullmatch(text) is not None
+
+
+def new_reservation(slot, note, now):
+    return {"schema": RESERVATION_SCHEMA, "slot": slot, "note": note, "reserved_at": now}
 
 
 def new_ticket(value, owner, devices, runtime, now):
@@ -374,4 +402,6 @@ def slot_entry(slot, leases):
         "owner": None if lease is None else lease["owner"],
         "folder": None if lease is None else folder_of(lease["cwd"]),
         "evidence": None if lease is None else lease["evidence"],
+        "note": None if slot.reservation is None else slot.reservation["note"],
+        "reserved_at": None if slot.reservation is None else slot.reservation["reserved_at"],
     }

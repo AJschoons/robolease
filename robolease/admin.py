@@ -15,8 +15,12 @@ verbs:
             and with --check only whether they do
   init      write a starter spec where none is; --prefix TEXT adopts devices named TEXT <n>
   release   with --force --slot N, take slot N's lease back from whoever holds it
-  reap      drop the leases whose holders are gone, finish the releases cut short, and say which"""
-VERBS = ("converge", "init", "release", "reap")
+  reap      drop the leases whose holders are gone, finish the releases cut short, and say which
+  reserve   with --slot N [--note TEXT], keep slot N from every request until it is unreserved
+  unreserve with --slot N, end slot N's reservation"""
+VERBS = ("converge", "init", "release", "reap", "reserve", "unreserve")
+UNRESERVE_COMMAND = "robolease-admin unreserve"
+FORCE_RELEASE_COMMAND = "robolease-admin release --force"
 INIT_COMMAND = "robolease-admin init"
 CONVERGE_COMMAND = "robolease-admin converge"
 NOT_CONVERGED = 1
@@ -39,7 +43,8 @@ class _Parser(argparse.ArgumentParser):
 
 def _parser(verb):
     parser = _Parser(prog="%s %s" % (PROG, verb), add_help=False, allow_abbrev=False)
-    parser.add_argument("--spec", metavar="PATH")
+    if verb != "unreserve":
+        parser.add_argument("--spec", metavar="PATH")
     if verb == "converge":
         mode = parser.add_mutually_exclusive_group()
         mode.add_argument("--apply", action="store_true")
@@ -51,9 +56,22 @@ def _parser(verb):
         parser.add_argument("--force", action="store_true")
         parser.add_argument("--slot", metavar="N", type=cli._whole_number(1, None))
         parser.add_argument("--no-shutdown", action="store_true")
+    elif verb == "reserve":
+        parser.add_argument("--slot", metavar="N", type=cli._whole_number(1, None), required=True)
+        parser.add_argument("--note", metavar="TEXT", type=_note)
+        parser.add_argument("--listing", metavar="PATH")
+    elif verb == "unreserve":
+        parser.add_argument("--slot", metavar="N", type=cli._whole_number(1, None), required=True)
     else:
         parser.add_argument("--listing", metavar="PATH")
     return parser
+
+
+def _note(text):
+    """An argparse type: `text`, when it is in the note form."""
+    if not broker.is_note(text):
+        raise argparse.ArgumentTypeError("a note is 1 to 80 characters, each from space to ~")
+    return text
 
 
 def main(argv=None):
@@ -73,6 +91,10 @@ def _run_verb(verb, args):
             return write_starter_spec(options)
         if verb == "release":
             return force_release(options)
+        if verb == "reserve":
+            return reserve(options)
+        if verb == "unreserve":
+            return unreserve(options)
         return reap(options)
     except UsageError as error:
         sys.stderr.write(parser.format_usage())
@@ -292,6 +314,7 @@ def force_release(options):
         moment = cli.now()
         cli.keep_if_new(listed, moment)
         chosen = [lease for lease in locked_store.leases if lease["slot"] == options.slot]
+        is_reserved = any(one["slot"] == options.slot for one in locked_store.reservations)
         for lease in chosen:
             locked_store.leases.remove(lease)
         reaped, dropped, abandoned = cli.tidy(slots, locked_store, moment, None, True)
@@ -306,6 +329,8 @@ def force_release(options):
         print("Slot %d has no lease; nothing was released." % options.slot)
     for lease in chosen:
         print("Took slot %d back from %s." % (options.slot, owner_text(lease["owner"])))
+    if is_reserved:
+        print("Slot %d stays reserved; %s --slot %d ends the reservation." % (options.slot, UNRESERVE_COMMAND, options.slot))
     return exits.OK
 
 
@@ -326,6 +351,67 @@ def reap(options):
         print("Nothing to reap.")
     for entry in reaped:
         print("reaped slot %d (%s): %s" % (entry["slot"], owner_text(entry["owner"]), entry["reason"]))
+    return exits.OK
+
+
+def reserve(options):
+    """Reserves slot N after reaping as `status` does. A slot already reserved keeps its
+    reservation; a slot with a stored lease, by its number or on its device, is refused."""
+    path = cli.spec_path(options.spec)
+    pool_spec = spec.load(path)
+    if pool_spec is None:
+        sys.stderr.write("No pool spec at %s. %s writes one.\n" % (path, INIT_COMMAND))
+        return exits.NO_POOL
+    rows = [row for row in pool_spec.rows if row.slot == options.slot]
+    if not rows:
+        sys.stderr.write("%s reserve: the spec at %s has no slot %d.\n" % (PROG, path, options.slot))
+        return exits.USAGE
+    listed = cli.listing_of(options, False)
+    slots = broker.resolve(pool_spec.rows, cli.devices_of(listed))
+    slot = next(one for one in slots if one.row is rows[0])
+    with store.locked(cli.state_dir()) as locked_store:
+        moment = cli.now()
+        cli.keep_if_new(listed, moment)
+        reaped, dropped, _ = cli.tidy(slots, locked_store, moment, None, False)
+        is_reserved = any(one["slot"] == options.slot for one in locked_store.reservations)
+        holder = None if is_reserved else lease_on(slot, locked_store.leases)
+        is_new = not is_reserved and holder is None
+        if is_new:
+            locked_store.reservations.append(broker.new_reservation(options.slot, options.note, moment))
+        if is_new or reaped or dropped:
+            locked_store.save()
+    if is_reserved:
+        print("Slot %d is already reserved; its reservation is left as it was." % options.slot)
+        return exits.OK
+    if holder is not None:
+        sys.stderr.write("Slot %d has a lease of %s, so it is not reserved. %s --slot %d takes it back first.\n"
+                         % (options.slot, owner_text(holder["owner"]), FORCE_RELEASE_COMMAND, options.slot))
+        return exits.NOTHING_LEASABLE
+    print("Reserved slot %d. No request is granted it until %s --slot %d." % (options.slot, UNRESERVE_COMMAND, options.slot))
+    return exits.OK
+
+
+def lease_on(slot, leases):
+    """`broker.lease_of`, or else a lease on any device that matches the slot, which an ambiguous
+    slot has no one device to find."""
+    found = broker.lease_of(slot, leases)
+    if found is not None:
+        return found
+    return next((lease for lease in leases if any(device.device_id == lease["device_id"] for device in slot.matches)), None)
+
+
+def unreserve(options):
+    """Ends slot N's reservation; reads no spec and no listing, and reaps nothing."""
+    with store.locked(cli.state_dir()) as locked_store:
+        chosen = [one for one in locked_store.reservations if one["slot"] == options.slot]
+        for one in chosen:
+            locked_store.reservations.remove(one)
+        if chosen:
+            locked_store.save()
+    if not chosen:
+        print("Slot %d is not reserved; nothing was changed." % options.slot)
+        return exits.OK
+    print("Slot %d is no longer reserved." % options.slot)
     return exits.OK
 
 

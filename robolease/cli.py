@@ -339,7 +339,8 @@ def one_pass(options, signals, request, place):
         ahead = broker.ahead_of(locked_store.waiters, None if place.ticket is None else place.ticket["ticket"])
         inherited = [] if request.inherits is None else broker.inherit(locked_store.leases, request.owner,
                                                                        request.inherits)
-        outcome = request.decide(pool_spec, slots, locked_store.leases, ahead, moment)
+        slots_now = broker.with_reservations(slots, locked_store.reservations)
+        outcome = request.decide(pool_spec, slots_now, locked_store.leases, ahead, moment)
         if isinstance(outcome, broker.Granted):
             place.granted = outcome.lease
             if place.ticket is not None:
@@ -353,7 +354,7 @@ def one_pass(options, signals, request, place):
             locked_store.save()
         if isinstance(outcome, broker.Granted):
             return outcome, abandoned
-        return Refused(exits.NOTHING_LEASABLE, refusal_message(outcome, slots, locked_store.leases),
+        return Refused(exits.NOTHING_LEASABLE, refusal_message(outcome, slots_now, locked_store.leases),
                        isinstance(outcome, broker.Exhausted)), abandoned
 
 
@@ -636,8 +637,9 @@ def status(options):
             locked_store.save()
         leases = list(locked_store.leases)
         waiters = list(locked_store.waiters)
+        slots_now = broker.with_reservations(slots, locked_store.reservations)
     is_known = broker.pool_is_known(slots)
-    report = broker.report(slots, leases, listed.source if is_known else listing.NONE, reaped, waiters)
+    report = broker.report(slots_now, leases, listed.source if is_known else listing.NONE, reaped, waiters)
     print(json.dumps(report) if options.json else status_text(report))
     return exits.OK if is_known else exits.NO_POOL
 
@@ -667,6 +669,10 @@ def status_line(entry):
     if entry["owner"] is not None:
         parts.append("%s (%s)" % (entry["owner"], entry["folder"]))
         parts.append(evidence_text(entry["evidence"]))
+    if entry["reserved_at"] is not None:
+        if entry["note"] is not None:
+            parts.append(entry["note"])
+        parts.append("reserved at %s" % time.strftime("%Y-%m-%d %H:%M", time.localtime(entry["reserved_at"])))
     return "  ".join(parts)
 
 

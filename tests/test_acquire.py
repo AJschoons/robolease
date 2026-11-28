@@ -158,7 +158,7 @@ class Locations(LeaseTestCase):
         result = self.acquire(OWNER, env=self.env(ROBOLEASE_STATE_DIR=None))
 
         self.assertEqual(0, result.returncode, result.stderr)
-        self.assertEqual({"schema": 1, "leases": [self.printed_lease(result)], "waiters": []},
+        self.assertEqual({"schema": 1, "leases": [self.printed_lease(result)], "waiters": [], "reservations": []},
                          self.stored(self.home_state / "leases.json"))
 
     def test_creates_the_directory_its_lock_and_its_store__when_the_state_directory_is_missing(self):
@@ -170,7 +170,7 @@ class Locations(LeaseTestCase):
 
         self.assertEqual(0, result.returncode, result.stderr)
         self.assertTrue((state_dir / "leases.lock").is_file())
-        self.assertEqual({"schema": 1, "leases": [self.printed_lease(result)], "waiters": []},
+        self.assertEqual({"schema": 1, "leases": [self.printed_lease(result)], "waiters": [], "reservations": []},
                          self.stored(state_dir / "leases.json"))
 
 
@@ -271,7 +271,7 @@ class Grant(LeaseTestCase):
             "acquired_at": printed.get("acquired_at"), "renewed_at": printed.get("renewed_at"),
             "state": "held", "releasing_at": None,
         }, printed)
-        self.assertEqual({"schema": 1, "leases": [printed], "waiters": []}, self.stored())
+        self.assertEqual({"schema": 1, "leases": [printed], "waiters": [], "reservations": []}, self.stored())
 
     def test_records_the_process_working_folder__when_no_cwd_is_given(self):
         """with no `--cwd` the lease's cwd is the folder the command ran in — the folder shown to other callers would be wrong"""

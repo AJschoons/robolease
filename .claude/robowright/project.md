@@ -15,6 +15,7 @@ included, verified on 2026-11-27 on a branch based at c72daba.
 Every `robolease-005-guard` row of §5, and the session-start, install-forms and packaging rows it
 changed, verified on 2026-11-27 on a branch based at e3e04ff.
 Every `robolease-015-clear-keep` row of §5 verified on 2026-11-27 on a branch based at b52d444.
+Every `robolease-006-reserve` row of §5 verified on 2026-11-27 on a branch based at a6d2ce7.
 
 ## 1 · Identity
 
@@ -159,6 +160,11 @@ adds its row:
 | Session end on `/clear` and `/resume` | `/usr/bin/python3 -m unittest tests.test_session_end_clear` | `robolease-015-clear-keep` |
 | Session start after `/clear` and `/resume` | `/usr/bin/python3 -m unittest tests.test_session_start_inherit` | `robolease-015-clear-keep` |
 | `/clear` and `/resume` keep the session's device | `/usr/bin/python3 -m unittest tests.test_session_clear_keeps_device` | `robolease-015-clear-keep` |
+| `reserve` | `/usr/bin/python3 -m unittest tests.test_reserve` | `robolease-006-reserve` |
+| A reserved slot is granted to no request | `/usr/bin/python3 -m unittest tests.test_reserved_not_granted` | `robolease-006-reserve` |
+| A reservation every command keeps | `/usr/bin/python3 -m unittest tests.test_reservation_stays` | `robolease-006-reserve` |
+| `unreserve` | `/usr/bin/python3 -m unittest tests.test_unreserve` | `robolease-006-reserve` |
+| Reservations in the store | `/usr/bin/python3 -m unittest tests.test_reservation_store` | `robolease-006-reserve` |
 | Personal-details check, whole tree | `/usr/bin/python3 tools/check_personal_details.py`; the runner also runs it with `--commits main..HEAD` | `robolease-000-bootstrap` |
 
 - **Verdict lines**: `Ran N tests in …` then `OK`, or `FAILED (failures=F, errors=E)`; exit code

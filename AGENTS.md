@@ -113,6 +113,31 @@ records unless `--no-shutdown` is given, and names who held it; a slot with no l
 reaped lease's slot, owner and reason, and exits 0. The only device it shuts down is that of a
 release cut short, below.
 
+`robolease-admin reserve --slot N [--note TEXT] [--spec PATH] [--listing PATH]` reserves slot N for
+the maintainer. A reservation never expires, nothing reaps it, and only
+`robolease-admin unreserve --slot N` removes it. It is a claim on the slot number, not on a device:
+it stands whether the slot's device is booted, shut down, missing from the listing or shared with
+another row. With no spec, `reserve` is exit 4, and a slot the spec has no row for is exit 2. It
+reaps as `status` does before it decides. A slot already reserved is exit 0, its reservation and
+note left as they were. A slot with a lease on its number or on its device, held or releasing, is
+exit 3, names the lease's owner and reserves nothing; `robolease-admin release --force` takes the
+lease back first. Otherwise it stores the reservation with the time it was made and exits 0. A note
+is 1 to 80 characters, each from space to `~`; any other note is exit 2.
+
+`robolease-admin unreserve --slot N` removes slot N's reservation and exits 0; with none, it says so
+and still exits 0. It reads no spec and no listing and reaps nothing. Neither verb boots, shuts
+down, erases, creates or deletes a device.
+
+A reserved slot's state is `reserved` in `status`, whatever its device does, and `status` shows its
+note and the local time it was reserved, as `reserved at YYYY-MM-DD HH:MM`; in `status --json` they
+are `note` and `reserved_at`, the latter in seconds since the epoch. `reserved_at` is null for a
+slot that is not reserved, and `note` is null when it has none. No request is granted a reserved
+slot: `acquire` and `run` count it as they count a held one, so too few free devices is exit 3, and
+with `--wait` they wait until `unreserve` frees it. `robolease release` and
+`robolease-admin release --force` leave a reservation as it is; `release --force` on a reserved slot
+with no lease takes nothing back and names `unreserve`. A reservation on a slot the spec no longer
+has stays stored, unshown by `status`, until `unreserve` removes it.
+
 A `release` cut short leaves its lease `releasing`. Once it has been so for more than 120 seconds,
 the next `acquire`, `run`, `release`, `robolease-admin release --force` or `robolease-admin reap`
 that reaches the store finishes it: it shuts that lease's device down, `--no-shutdown` or not, and

@@ -12,17 +12,19 @@ LOCK_NAME = "leases.lock"
 
 
 class Store:
-    def __init__(self, state_dir, leases, waiters):
+    def __init__(self, state_dir, leases, waiters, reservations):
         self.state_dir = state_dir
         self.leases = leases
         self.waiters = waiters
+        self.reservations = reservations
 
     @property
     def path(self):
         return os.path.join(self.state_dir, STORE_NAME)
 
     def save(self):
-        files.replace_whole(self.path, {"schema": SCHEMA, "leases": self.leases, "waiters": self.waiters})
+        files.replace_whole(self.path, {"schema": SCHEMA, "leases": self.leases, "waiters": self.waiters,
+                                        "reservations": self.reservations})
 
 
 @contextlib.contextmanager
@@ -43,10 +45,11 @@ def locked(state_dir):
 
 
 def _read(path):
-    """The store's leases and tickets; a missing `waiters` key is an empty queue."""
+    """The store's leases, tickets and reservations; a missing `waiters` or `reservations` key is an
+    empty list."""
     document = files.read_object(path)
     if document is None:
-        return [], []
+        return [], [], []
     if not files.has_schema(document, SCHEMA) or not isinstance(document.get("leases"), list):
         raise files.Unreadable(path, "not a version %d lease store" % SCHEMA)
     leases = document["leases"]
@@ -59,7 +62,12 @@ def _read(path):
         raise files.Unreadable(path, "holds a queue that is not the version %d shape" % broker.TICKET_SCHEMA)
     if _has_repeat(ticket["ticket"] for ticket in waiters):
         raise files.Unreadable(path, "holds more than one ticket with one value")
-    return leases, waiters
+    reservations = document.get("reservations", [])
+    if not isinstance(reservations, list) or not all(broker.is_reservation(one) for one in reservations):
+        raise files.Unreadable(path, "holds a reservation that is not the version %d shape" % broker.RESERVATION_SCHEMA)
+    if _has_repeat(one["slot"] for one in reservations):
+        raise files.Unreadable(path, "holds more than one reservation on a slot")
+    return leases, waiters, reservations
 
 
 def _has_repeat(values):

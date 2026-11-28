@@ -211,6 +211,12 @@ def ticket(name, owner, devices=1, runtime=RUNTIME, queued_at=CLOCK, polled_at=C
             "queued_at": queued_at, "polled_at": polled_at}
 
 
+def reservation(slot, note=None, reserved_at=CLOCK):
+    """One stored reservation in 006-reserve's D2 shape: the maintainer's claim on slot `slot`,
+    with `note` (None when there is none) and `reserved_at` in whole seconds."""
+    return {"schema": 1, "slot": slot, "note": note, "reserved_at": reserved_at}
+
+
 def waiting_entry(entry):
     """What `status --json` lists under `waiting` for a stored ticket (D20)."""
     return {"owner": entry["owner"], "devices": entry["devices"], "runtime": entry["runtime"],
@@ -355,12 +361,15 @@ class LeaseTestCase(unittest.TestCase):
         (model names) with no device on them."""
         self.fake.set_devices(list(devices), runtimes, device_types)
 
-    def given_store(self, *leases, waiters=None):
-        """The store holding `leases`, and `waiters` as its queue. With `waiters` None the file has
-        no `waiters` key (D17: absent reads as empty)."""
+    def given_store(self, *leases, waiters=None, reservations=None):
+        """The store holding `leases`, `waiters` as its queue and `reservations` as its
+        reservations. With `waiters` None the file has no `waiters` key (D17: absent reads as
+        empty), and with `reservations` None no `reservations` key (006-reserve's D2, the same)."""
         document = {"schema": 1, "leases": list(leases)}
         if waiters is not None:
             document["waiters"] = list(waiters)
+        if reservations is not None:
+            document["reservations"] = list(reservations)
         self.state_dir.mkdir(parents=True, exist_ok=True)
         self.store_path.write_text(json.dumps(document, indent=2), encoding="utf-8")
 
@@ -799,6 +808,15 @@ class LeaseTestCase(unittest.TestCase):
         """`robolease-admin reap --spec <the scratch spec> <args>`, waited for."""
         return self.admin("reap", "--spec", str(self.spec_path), *args, env=env)
 
+    def reserve(self, slot, *args, env=None):
+        """`robolease-admin reserve --slot <slot> --spec <the scratch spec> <args>`, waited for."""
+        return self.admin("reserve", "--slot", str(slot), "--spec", str(self.spec_path), *args, env=env)
+
+    def unreserve(self, *args, env=None):
+        """`robolease-admin unreserve <args>`, waited for. No `--spec`: its line takes `--slot N`
+        and nothing else (006-reserve's D4)."""
+        return self.admin("unreserve", *args, env=env)
+
     def status(self, *args, env=None):
         return self.robolease("status", "--spec", str(self.spec_path), *args, env=env)
 
@@ -825,6 +843,11 @@ class LeaseTestCase(unittest.TestCase):
         """The store's `waiters` as written, or None when there is no store or no such key."""
         document = self.stored()
         return None if document is None else document.get("waiters")
+
+    def stored_reservations(self):
+        """The store's `reservations` as written, or None when there is no store or no such key."""
+        document = self.stored()
+        return None if document is None else document.get("reservations")
 
     def stored_tickets(self):
         """Every stored ticket; none when there is no store or no `waiters` key."""
