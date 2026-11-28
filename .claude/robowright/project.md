@@ -16,6 +16,8 @@ Every `robolease-005-guard` row of §5, and the session-start, install-forms and
 changed, verified on 2026-11-27 on a branch based at e3e04ff.
 Every `robolease-015-clear-keep` row of §5 verified on 2026-11-27 on a branch based at b52d444.
 Every `robolease-006-reserve` row of §5 verified on 2026-11-27 on a branch based at a6d2ce7.
+The Android real-device rules of §7, and the emulator trap of §12, verified on 2026-11-27 on a
+branch based at a82e4a1; the rule on an `adb` client of another version is read, not run.
 
 ## 1 · Identity
 
@@ -214,7 +216,38 @@ adds its row:
   by every session on the machine. The launcher holds it for the session, per the machine profile
   → Launch → Concurrency; a session never takes or releases it by hand.
 
-An Android real-device check has no rules yet; `robolease-007-android-spike` writes them.
+**An Android real-device check** runs only when the brief asks for one, under these rules:
+
+- It touches only AVDs it created itself, named `RoboLease_Test_<n>`, in an AVD home under the
+  session's scratch directory, named by `ANDROID_AVD_HOME` on every `emulator` command that starts
+  an emulator or lists the check's AVDs. Its before-and-after listing of the user's AVDs reads and
+  starts nothing. It deletes its AVDs before handoff and on an early stop. It never starts, stops,
+  wipes or deletes another AVD, and never writes the user's AVD directory.
+- It stops only emulators it started, by console command (`adb emu kill`) or by the pid it holds;
+  never by process name, never with `adb kill-server` on a server it did not start, and never by
+  powering the guest off (`adb shell reboot -p`), which can save a snapshot the AVD then cannot
+  boot from.
+- It names its own adb server port, with `adb -P <port>` on every `adb` command that reaches a
+  server and `ANDROID_ADB_SERVER_PORT` in every emulator's environment, unless the brief asks for a
+  command without them to see what it does. An emulator started without that variable announces
+  itself to the default server. It picks console ports above adb's default scan range: an adb server
+  that starts after an emulator in that range lists it, whatever server the emulator was told of. It
+  never starts, uses or kills the default adb server; the one exception is `adb devices` against it,
+  named by its port, when the brief allows it and a server already listens there. What that server
+  lists may include the user's own devices; the evidence keeps their serials out of anything the
+  repository holds.
+- The emulator runs outside the sandbox, through the permission gate (§12). Nothing else needs
+  to: only `emulator`, and the check's own scripts that start it, go outside it.
+- Every `adb` and `emulator` command uses the SDK's tools by full path: an `adb` client of another
+  version restarts the server it reaches.
+- Every emulator is headless: `-no-window -no-audio`.
+- Evidence (every command, its output, and the AVD list and the listening ports before and after)
+  goes to `<session_dir>/evidence/<unit>/`, and any file the run left outside its scratch directory
+  is listed in the change description. An emulator writes files in the user's home whatever its
+  AVD home, under the Android directory and beside it.
+- **Lock**: `android-emulator`, added to `run.json.locks` by the brief. It protects the emulators,
+  console ports and adb servers shared by every session on the machine; the launcher holds it, as
+  for `ios-build`.
 
 ## 8 · Regression sweep
 
@@ -277,6 +310,9 @@ None in this repository. No MCP servers: no brief here names one in `run.json.mc
 - **A sandboxed shell may refuse a script's `simctl` subprocess** while allowing a direct
   `xcrun simctl` call. Unverified against the harness's docs. In a real-device check that failure
   is infrastructure, not a red.
+- **The Android emulator does not run in a sandboxed shell**: it dies before it starts, `-version`
+  included. `adb` does run there, against a server started inside the sandbox or outside it. A
+  check runs `emulator` outside the sandbox, and an agent's `adb` calls need no exception.
 - **No committed `__pycache__`.** `.gitignore` covers it; a `.pyc` in `git status` is a finding.
 
 ## 13 · Naming
