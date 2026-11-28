@@ -17,6 +17,12 @@ HOOK_EVENT_NAME = "SessionStart"
 END_WAIT_SEAM = "_ROBOLEASE_HOOK_END_WAIT"
 END_WAIT_SECONDS = 1
 
+# The `reason` of a session end and the `source` of a session start when `/clear` or `/resume`
+# switches the session id in the same process.
+SWITCHES = ("clear", "resume")
+INHERIT_FLAG = "--inherit"
+KEEP_FLAG = "--keep-pid-evidence"
+
 AUTO_VARIABLE = "ROBOLEASE_AUTO"
 AUTO_OFF = "off"
 AUTO_FORCE = "force"
@@ -52,7 +58,8 @@ owner %(owner)s. Its device id is %(device_id)s.
 - Aim every tool at that id: it is the device argument of `xcrun simctl`, \
 `-destination id=%(device_id)s` for `xcodebuild`, and the value of `$ROBOLEASE_DEVICE_ID`.
 - Use no other device, and never name `booted` or `all` as a device.
-- The device goes back to the pool, and is shut down, when this session ends.
+- The device goes back to the pool, and is shut down, when this session ends; `/clear` and \
+`/resume` keep it, booted, for the session that follows.
 - `robolease rules` prints the full rules."""
 
 EXHAUSTED_CONTEXT = """## RoboLease: no iOS simulator for this session
@@ -113,7 +120,8 @@ def session_start(payload):
     if not wants_lease(folder):
         return
     try:
-        result = subprocess.run(acquire_line(owner, folder, session_pid()), stdin=subprocess.DEVNULL,
+        is_switch = text_field(payload, "source") in SWITCHES
+        result = subprocess.run(acquire_line(owner, folder, session_pid(), is_switch), stdin=subprocess.DEVNULL,
                                 capture_output=True)
     except OSError:
         emit({"systemMessage": NOT_FOUND_MESSAGE})
@@ -129,8 +137,11 @@ def session_end(payload):
     owner = None if payload is None else text_field(payload, "session_id")
     if owner is None or NUL in owner:
         return
+    argv = [COMMAND, "release", "--owner", owner]
+    if hands_device_on(payload):
+        argv.append(KEEP_FLAG)
     try:
-        child = subprocess.Popen([COMMAND, "release", "--owner", owner], stdin=subprocess.DEVNULL,
+        child = subprocess.Popen(argv, stdin=subprocess.DEVNULL,
                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
     except OSError:
         return
@@ -140,6 +151,16 @@ def session_end(payload):
         pass
 
 
+def hands_device_on(payload):
+    """Whether this session end is a `/clear` or `/resume` in a folder where session start would
+    lease, so the session that follows can inherit the device. Lists folders only: session end's
+    time is short."""
+    if text_field(payload, "reason") not in SWITCHES:
+        return False
+    folder = text_field(payload, "cwd") or os.getcwd()
+    return NUL not in folder and wants_lease(os.path.abspath(folder))
+
+
 def wants_lease(folder):
     auto = os.environ.get(AUTO_VARIABLE, "").lower()
     if auto == AUTO_OFF:
@@ -147,10 +168,14 @@ def wants_lease(folder):
     return auto == AUTO_FORCE or is_ios_project(folder)
 
 
-def acquire_line(owner, folder, pid):
+def acquire_line(owner, folder, pid, is_switch):
+    """`acquire`'s line; after a `/clear` or `/resume` it inherits the leases the session process
+    held under its last id, which takes a pid to match."""
     argv = [COMMAND, "acquire", "--owner", owner, "--cwd", folder]
     if pid is not None:
         argv.extend(["--owner-pid", str(pid)])
+        if is_switch:
+            argv.append(INHERIT_FLAG)
     runtime = os.environ.get(RUNTIME_VARIABLE)
     if runtime:
         argv.extend(["--runtime", runtime])

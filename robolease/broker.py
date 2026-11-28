@@ -308,6 +308,25 @@ def held_leases(leases, owner, slot):
                   key=lambda lease: lease["slot"])
 
 
+def inherit(leases, owner, evidence):
+    """Rewrites to `owner` the `owner` of every held lease of another owner whose evidence is pid
+    evidence for the same process as `evidence`, and nothing else of it; returns those leases.
+    Time-limit `evidence` proves no process and inherits nothing."""
+    if evidence["type"] != PID_EVIDENCE:
+        return []
+    inherited = [lease for lease in leases
+                 if lease["state"] == HELD and lease["owner"] != owner and is_same_process(lease["evidence"], evidence)]
+    for lease in inherited:
+        lease["owner"] = owner
+    return inherited
+
+
+def is_same_process(evidence, other):
+    """Whether two pid evidences name one pid with one start time."""
+    return (evidence["type"] == PID_EVIDENCE and other["type"] == PID_EVIDENCE
+            and (evidence["pid"], evidence["started"]) == (other["pid"], other["started"]))
+
+
 def is_same_grant(lease, other):
     """Whether two copies of a lease record the same grant, whatever renewal or release changed."""
     return all(lease[field] == other[field] for field in GRANT_IDENTITY)

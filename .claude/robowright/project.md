@@ -14,6 +14,7 @@ Every `robolease-004-claude-adapter` row of §5, those `robolease-004-claude-ada
 included, verified on 2026-11-27 on a branch based at c72daba.
 Every `robolease-005-guard` row of §5, and the session-start, install-forms and packaging rows it
 changed, verified on 2026-11-27 on a branch based at e3e04ff.
+Every `robolease-015-clear-keep` row of §5 verified on 2026-11-27 on a branch based at b52d444.
 
 ## 1 · Identity
 
@@ -153,6 +154,11 @@ adds its row:
 | The guard: what the session holds, and the reason | `/usr/bin/python3 -m unittest tests.test_guard_held_ids` | `robolease-005-guard` |
 | The guard: no pool, and a `status` it cannot read | `/usr/bin/python3 -m unittest tests.test_guard_unreadable_status` | `robolease-005-guard` |
 | The guard: the simulator tool's input | `/usr/bin/python3 -m unittest tests.test_guard_tool_input` | `robolease-005-guard` |
+| `acquire --inherit` | `/usr/bin/python3 -m unittest tests.test_acquire_inherit` | `robolease-015-clear-keep` |
+| `release --keep-pid-evidence` | `/usr/bin/python3 -m unittest tests.test_release_keep_pid_evidence` | `robolease-015-clear-keep` |
+| Session end on `/clear` and `/resume` | `/usr/bin/python3 -m unittest tests.test_session_end_clear` | `robolease-015-clear-keep` |
+| Session start after `/clear` and `/resume` | `/usr/bin/python3 -m unittest tests.test_session_start_inherit` | `robolease-015-clear-keep` |
+| `/clear` and `/resume` keep the session's device | `/usr/bin/python3 -m unittest tests.test_session_clear_keeps_device` | `robolease-015-clear-keep` |
 | Personal-details check, whole tree | `/usr/bin/python3 tools/check_personal_details.py`; the runner also runs it with `--commits main..HEAD` | `robolease-000-bootstrap` |
 
 - **Verdict lines**: `Ran N tests in …` then `OK`, or `FAILED (failures=F, errors=E)`; exit code

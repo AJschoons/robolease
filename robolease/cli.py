@@ -75,7 +75,7 @@ DEVICE_ID_VARIABLE = "ROBOLEASE_DEVICE_ID"
 SLOTS_VARIABLE = "ROBOLEASE_SLOTS"
 
 
-Request = collections.namedtuple("Request", "owner devices spared_owner decide")
+Request = collections.namedtuple("Request", "owner devices spared_owner decide inherits")
 Refused = collections.namedtuple("Refused", "status message is_exhausted")
 
 
@@ -130,10 +130,12 @@ def _parser(verb):
         parser.add_argument("--owner-pid", metavar="PID", type=_whole_number(0, broker.LARGEST_PID), default=0)
         parser.add_argument("--ttl", metavar="SECONDS", type=_whole_number(1, None),
                             default=broker.DEFAULT_TIME_LIMIT_SECONDS)
+        parser.add_argument("--inherit", action="store_true")
     elif verb == "release":
         parser.add_argument("--owner")
         parser.add_argument("--slot", metavar="N", type=_whole_number(1, None))
         parser.add_argument("--no-shutdown", action="store_true")
+        parser.add_argument("--keep-pid-evidence", action="store_true")
     elif verb == "run":
         parser.add_argument("--devices", metavar="N", type=_whole_number(0, None), default=1)
         parser.add_argument("--runtime", type=_runtime)
@@ -244,6 +246,8 @@ def keep_if_new(listed, moment):
 
 def acquire(options):
     owner = owner_of(options)
+    if options.inherit and options.owner_pid == 0:
+        raise UsageError("--inherit needs --owner-pid with a pid other than 0")
     cwd = os.getcwd() if options.cwd is None else os.path.abspath(options.cwd)
     evidence = evidence_of(options.owner_pid, options.ttl)
     signals = None if options.wait is None else runner.Signals()
@@ -254,7 +258,8 @@ def acquire(options):
             # Granted: a signal from here on cannot take the lease back, so it is let go.
             signals.is_giving_back = True
         return outcome
-    outcome = lease_for(options, signals, Request(owner, 1, owner, decide), Place())
+    inherits = evidence if options.inherit else None
+    outcome = lease_for(options, signals, Request(owner, 1, owner, decide, inherits), Place())
     if isinstance(outcome, Refused):
         sys.stderr.write(outcome.message)
         return outcome.status
@@ -305,7 +310,8 @@ def try_once(options, signals, request, place):
 
 def one_pass(options, signals, request, place):
     """One pass, reading the spec and the listing as a new command would. Under the lock it reaps,
-    keeps the place's ticket in the queue, and decides the request behind the tickets ahead of it.
+    keeps the place's ticket in the queue, takes over the leases the request inherits, and decides
+    the request behind the tickets ahead of it.
     An exhausted request joins the queue when it may wait: with --wait, for a runtime in the form.
     Returns the outcome and the abandoned releases it stamped, for the caller to finish."""
     path = spec_path(options.spec)
@@ -331,6 +337,8 @@ def one_pass(options, signals, request, place):
         if place.ticket is not None:
             rejoin(locked_store.waiters, place.ticket, moment)
         ahead = broker.ahead_of(locked_store.waiters, None if place.ticket is None else place.ticket["ticket"])
+        inherited = [] if request.inherits is None else broker.inherit(locked_store.leases, request.owner,
+                                                                       request.inherits)
         outcome = request.decide(pool_spec, slots, locked_store.leases, ahead, moment)
         if isinstance(outcome, broker.Granted):
             place.granted = outcome.lease
@@ -341,7 +349,7 @@ def one_pass(options, signals, request, place):
             place.ticket = broker.new_ticket("%d-%s" % (os.getpid(), os.urandom(3).hex()), request.owner,
                                              request.devices, wanted, moment)
             locked_store.waiters.append(dict(place.ticket))
-        if isinstance(outcome, broker.Granted) or reaped or dropped or place.ticket is not None:
+        if isinstance(outcome, broker.Granted) or reaped or dropped or inherited or place.ticket is not None:
             locked_store.save()
         if isinstance(outcome, broker.Granted):
             return outcome, abandoned
@@ -422,6 +430,8 @@ def release(options):
     supplied = None if pool_spec is None or options.listing is None else listing.supplied(options.listing)
     with store.locked(state_dir()) as locked_store:
         chosen = broker.held_leases(locked_store.leases, owner, options.slot)
+        if options.keep_pid_evidence:
+            chosen = [lease for lease in chosen if lease["evidence"]["type"] == broker.TIME_LIMIT_EVIDENCE]
         mark_given_back(locked_store.leases, chosen, options.no_shutdown, now())
         if chosen:
             locked_store.save()
@@ -533,7 +543,7 @@ def run_with_devices(signals, options):
         return broker.grant(pool_spec, slots, leases, owner, options.devices, options.runtime,
                             evidence, os.getcwd(), moment, ahead)
     try:
-        outcome = lease_for(options, signals, Request(owner, options.devices, None, decide), place)
+        outcome = lease_for(options, signals, Request(owner, options.devices, None, decide, None), place)
         if isinstance(outcome, Refused):
             sys.stderr.write(outcome.message)
             return outcome.status

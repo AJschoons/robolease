@@ -30,7 +30,7 @@ These are the rules for changing it.
 | `robolease/drivers/` | One module per device kind; `ios_simulator.py` reads `xcrun simctl list -j` and runs `simctl shutdown`, `create` and `delete` |
 | `bin/` | Shims that run either command from a checkout with no install |
 | `adapters/claude-code/` | The Claude Code adapter, a plugin: `.claude-plugin/plugin.json`, and `hooks/hooks.json`, which runs the hook script at session start and session end, and runs the guard script before each shell command or simulator-tool call |
-| `adapters/claude-code/scripts/robolease_hook.py` | The hook script: reads the harness's payload; at session start runs `robolease acquire` by its command name and returns the context block, at session end starts `robolease release` detached; imports nothing from `robolease` |
+| `adapters/claude-code/scripts/robolease_hook.py` | The hook script: reads the harness's payload; at session start runs `robolease acquire` by its command name and returns the context block, at session end starts `robolease release` detached; where it would lease, a session end for `/clear` or `/resume` starts `robolease release --keep-pid-evidence`, and a session start for either, with the session's process found, adds `--inherit` to its `acquire`; imports nothing from `robolease` |
 | `adapters/claude-code/scripts/robolease_guard.py` | The guard script, a `PreToolUse` hook: refuses a command aimed at a simulator the session does not hold, reading what it holds from `robolease status --json`; allows by printing nothing; imports nothing from `robolease` |
 | `adapters/claude-code/settings-snippet.json` | The same hooks for a `settings.json`, with `/path/to/robolease` for the checkout |
 | `adapters/claude-code/skills/robolease/SKILL.md` | The adapter's skill: where the session's device id is, and what to do without one |
@@ -138,6 +138,15 @@ they are granted or SECONDS pass, then exit 3. The queue is first come, first se
 granted only from free devices whose runtime no request queued ahead of it wants, and a request
 with no `--wait` stands behind every queued one. So a request can be refused while a device is
 free; its message counts the queued requests ahead of it that want those devices, and `status` lists them under `waiting`.
+
+`robolease acquire --inherit` takes over the held leases of other owners that record the same pid
+and start time as its own `--owner-pid`, rewriting only their owner, before the request is decided,
+and the takeover is saved whatever `acquire` then answers, a refusal included; it then goes on as
+for any owner, so it renews and prints the lowest-slot one that `--runtime` allows. It needs an
+`--owner-pid` other than 0, else exit 2, and when that pid's start time cannot be read it takes over
+nothing. `robolease release --keep-pid-evidence` gives back only those of the leases `--owner` and
+`--slot` choose that record no pid; each one that records a pid stays held, its device not shut
+down, whether or not that pid is alive.
 
 ## Tests
 

@@ -1055,9 +1055,12 @@ class HookTestCase(LeaseTestCase):
         return env
 
     @staticmethod
-    def payload(folder=None, owner=OWNER):
-        """A session-start payload for `owner`, its `cwd` `folder` when one is given."""
-        document = {"session_id": owner, "hook_event_name": "SessionStart", "source": "startup"}
+    def payload(folder=None, owner=OWNER, source="startup"):
+        """A session-start payload for `owner`, its `cwd` `folder` when one is given, with no
+        `source` when `source` is ABSENT."""
+        document = {"session_id": owner, "hook_event_name": "SessionStart"}
+        if source is not ABSENT:
+            document["source"] = source
         if folder is not None:
             document["cwd"] = str(folder)
         return document
@@ -1077,9 +1080,12 @@ class HookTestCase(LeaseTestCase):
         )
 
     @staticmethod
-    def end_payload(owner=OWNER, folder=None):
-        """A session-end payload for `owner`, its `cwd` `folder` when one is given."""
-        document = {"session_id": owner, "hook_event_name": "SessionEnd", "reason": "other"}
+    def end_payload(owner=OWNER, folder=None, reason="other"):
+        """A session-end payload for `owner`, its `cwd` `folder` when one is given, with no
+        `reason` when `reason` is ABSENT."""
+        document = {"session_id": owner, "hook_event_name": "SessionEnd"}
+        if reason is not ABSENT:
+            document["reason"] = reason
         if folder is not None:
             document["cwd"] = str(folder)
         return document

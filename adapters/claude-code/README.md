@@ -2,7 +2,8 @@
 
 This adapter gives each Claude Code session that starts in an iOS project one pool simulator, and
 gives it back when the session ends, and refuses commands aimed at a simulator the session does
-not hold. It is three hooks and a skill:
+not hold. `/clear` and the interactive `/resume` keep the session's device, booted, under the
+session id that follows. It is three hooks and a skill:
 
 - **Session start** runs `robolease acquire` for the session. On a grant, the session is told the
   device's id and how to aim `simctl` and `xcodebuild` at it. When no pool device is free, the
@@ -11,7 +12,12 @@ not hold. It is three hooks and a skill:
   lease the hook cannot read, the lease is held until session end, the session is not told its
   device, and the person sees one message.
 - **Session end** starts `robolease release` for the session, waits for it at most one second,
-  and lets it finish on its own after that. Each device it gives back is shut down.
+  and lets it finish on its own after that. Each device it gives back is shut down. On `/clear`
+  or `/resume`, in a folder where session start would lease, it keeps each lease that records a
+  process, and the session start that follows, under the new session id, takes over those that
+  record that session's process: the same device, still booted. `/clear` and `/resume` are told
+  apart by the `reason` and `source` fields in the hooks' input, which Claude Code's hooks
+  documentation (https://code.claude.com/docs/en/hooks) lists.
 - **The guard** is set to run before each shell command and each call to the desktop app's simulator
   tool, and refuses one aimed at a device the session does not hold; see [The guard](#the-guard).
 - **The skill** tells the agent where its device id is and what to do without one.
@@ -51,7 +57,7 @@ four subfolders not starting with `.`, and one of them holds one.
 
 | Variable | Effect |
 |---|---|
-| `ROBOLEASE_AUTO` | `off`: never lease. `force`: lease in any folder. Unset or anything else: lease in an iOS project. Letter case is ignored. Session end ignores it |
+| `ROBOLEASE_AUTO` | `off`: never lease. `force`: lease in any folder. Unset or anything else: lease in an iOS project. Letter case is ignored. At session end it decides only whether a `/clear` or `/resume` keeps the device; any other session end gives the leases back whatever it says |
 | `ROBOLEASE_RUNTIME` | The runtime to ask for, e.g. `iOS 26.5`; unset or empty, the pool's default |
 
 When Claude Code gives the hook its `CLAUDE_ENV_FILE`, the hook writes these into it, and the
@@ -121,3 +127,19 @@ documented by Claude Code and untested here.
   lease `releasing`. After 120 seconds the next `acquire`, `run`, `release`,
   `robolease-admin release --force` or `robolease-admin reap` shuts that device down and frees the
   slot; `status` and `robolease-admin converge` leave it.
+- When the session start after a `/clear` or `/resume` does not take the kept lease over, because
+  `acquire` fails, `robolease` is not on the `PATH`, or session start does not find the session's
+  process this time, the lease stays with the old session id until the session's process exits
+  and the lease is reaped; its device is not shut down then. `robolease status` shows it, and
+  `robolease release --owner <old session id>` gives it back.
+- A lease that records no process lives by a time limit, so `/clear` and `/resume` give it back
+  and shut its device down, as session end does, and the session that follows is leased a device
+  anew: a lease gotten by hand in a session that session start gave none, and a lease session
+  start granted when it did not find the session's process.
+- `robolease acquire --owner "$ROBOLEASE_OWNER"` run by hand in a session that already holds its
+  device renews that lease onto a time limit; `/clear` or `/resume` then gives the device back.
+- A session resumed at launch, with `--resume` or `--continue`, is expected to be a new process,
+  which has not been observed: session start grants it a device as any session start does. The
+  interactive `/resume` keeping the device has not been run in a real session. On `/clear`,
+  session end's hook was seen finishing before session start's on one Claude Code version; the
+  documentation read does not state the order, and either order keeps the device.
