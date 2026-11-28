@@ -8,17 +8,19 @@ from robolease import _entry, broker, cli, converge, exits, files, listing, spec
 from robolease.drivers import ios_simulator
 
 PROG = "robolease-admin"
-SUMMARY = """Manage the device pool RoboLease leases from.
-
-verbs:
-  converge  create and delete simulators until they match the spec; a dry run without --apply,
-            and with --check only whether they do
-  init      write a starter spec where none is; --prefix TEXT adopts devices named TEXT <n>
-  release   with --force --slot N, take slot N's lease back from whoever holds it
-  reap      drop the leases whose holders are gone, finish the releases cut short, and say which
-  reserve   with --slot N [--note TEXT], keep slot N from every request until it is unreserved
-  unreserve with --slot N, end slot N's reservation"""
-VERBS = ("converge", "init", "release", "reap", "reserve", "unreserve")
+VERB_WORDS = (
+    ("converge", ("create and delete simulators until they match the spec; a dry run without --apply,",
+                  "and with --check only whether they do")),
+    ("init", ("write a starter spec where none is; --prefix TEXT adopts devices named TEXT <n>",)),
+    ("release", ("with --force --slot N, take slot N's lease back from whoever holds it",)),
+    ("reap", ("drop the leases whose holders are gone, finish the releases cut short, and say which",)),
+    ("reserve", ("with --slot N [--note TEXT], keep slot N from every request until it is unreserved",)),
+    ("unreserve", ("with --slot N, end slot N's reservation",)),
+)
+# SUMMARY's verb column: the width of the longest verb, `unreserve`.
+VERB_WIDTH = 9
+SUMMARY = cli.verb_summary("Manage the device pool RoboLease leases from.", VERB_WORDS, VERB_WIDTH)
+VERBS = tuple(verb for verb, _ in VERB_WORDS)
 UNRESERVE_COMMAND = "robolease-admin unreserve"
 FORCE_RELEASE_COMMAND = "robolease-admin release --force"
 INIT_COMMAND = "robolease-admin init"
@@ -42,28 +44,34 @@ class _Parser(argparse.ArgumentParser):
 
 
 def _parser(verb):
-    parser = _Parser(prog="%s %s" % (PROG, verb), add_help=False, allow_abbrev=False)
+    parser = cli.new_parser(_Parser, PROG, verb, VERB_WORDS)
     if verb != "unreserve":
-        parser.add_argument("--spec", metavar="PATH")
+        parser.add_argument("--spec", metavar="PATH",
+                            help="the pool spec; else ROBOLEASE_SPEC, else %s" % cli.DEFAULT_SPEC)
     if verb == "converge":
         mode = parser.add_mutually_exclusive_group()
-        mode.add_argument("--apply", action="store_true")
-        mode.add_argument("--check", action="store_true")
+        mode.add_argument("--apply", action="store_true", help="create and delete the devices the plan names")
+        mode.add_argument("--check", action="store_true",
+                          help="change nothing; print nothing and exit 0 when the simulators match the spec, "
+                               "else a summary and exit 1")
     elif verb == "init":
-        parser.add_argument("--prefix", metavar="TEXT")
+        parser.add_argument("--prefix", metavar="TEXT", help="make each available device named TEXT <n> slot n's row")
     elif verb == "release":
-        parser.add_argument("--listing", metavar="PATH")
-        parser.add_argument("--force", action="store_true")
-        parser.add_argument("--slot", metavar="N", type=cli._whole_number(1, None))
-        parser.add_argument("--no-shutdown", action="store_true")
+        parser.add_argument("--listing", metavar="PATH", help=cli.LISTING_HELP)
+        parser.add_argument("--force", action="store_true", help="required: take the lease back whoever holds it")
+        parser.add_argument("--slot", metavar="N", type=cli._whole_number(1, None), help="the slot whose lease to take back")
+        parser.add_argument("--no-shutdown", action="store_true", help="leave the lease's device running")
     elif verb == "reserve":
-        parser.add_argument("--slot", metavar="N", type=cli._whole_number(1, None), required=True)
-        parser.add_argument("--note", metavar="TEXT", type=_note)
-        parser.add_argument("--listing", metavar="PATH")
+        parser.add_argument("--slot", metavar="N", type=cli._whole_number(1, None), required=True,
+                            help="the slot to reserve")
+        parser.add_argument("--note", metavar="TEXT", type=_note,
+                            help="1 to 80 characters, each from space to ~, that status shows beside the slot")
+        parser.add_argument("--listing", metavar="PATH", help=cli.LISTING_HELP)
     elif verb == "unreserve":
-        parser.add_argument("--slot", metavar="N", type=cli._whole_number(1, None), required=True)
+        parser.add_argument("--slot", metavar="N", type=cli._whole_number(1, None), required=True,
+                            help="the slot whose reservation to end")
     else:
-        parser.add_argument("--listing", metavar="PATH")
+        parser.add_argument("--listing", metavar="PATH", help=cli.LISTING_HELP)
     return parser
 
 
@@ -83,6 +91,10 @@ def main(argv=None):
 
 def _run_verb(verb, args):
     parser = _parser(verb)
+    parser.add_argument(cli.HELP_OPTION, action="store_true", help=cli.HELP_LINE)
+    if cli.asks_for_help(verb, args):
+        sys.stdout.write(cli.verb_help(parser))
+        return exits.OK
     try:
         options = parser.parse_args(args)
         if verb == "converge":
@@ -129,9 +141,9 @@ def converge_pool(options):
         kept_holders = {lease["device_id"]: lease["owner"] for lease in locked_store.leases}
     steps = converge.plan(pool_spec.rows, document, holders)
     sized = converge.sizes(pool_spec.rows, document, pool_spec.bloat_gb, kept_holders)
-    retired = converge.retired(pool_spec.rows, document)
     if options.check:
-        return check(steps, sized, retired)
+        return check(steps, sized)
+    retired = converge.retired(pool_spec.rows, document)
     lines = [plan_line(step) for step in steps]
     is_settled = converge.is_converged(steps)
     if options.apply:
@@ -143,7 +155,7 @@ def converge_pool(options):
         if done:
             recache()
     lines.extend(size_line(found) for found in sized)
-    lines.extend(retired_lines(retired))
+    lines.extend(retired_lines(retired, {row.runtime for row in pool_spec.rows}))
     for line in lines:
         print(line)
     if not lines:
@@ -151,12 +163,11 @@ def converge_pool(options):
     return exits.OK if is_settled else NOT_CONVERGED
 
 
-def check(steps, sized, retired):
-    """Silent and 0 when nothing differs from the spec; else a summary and 1. A skipped row and a
-    size that cannot be read do not count."""
+def check(steps, sized):
+    """Silent and 0 when nothing differs from the spec; else a summary and 1. A skipped row, a
+    size that cannot be read and a retired runtime do not count."""
     lines = [plan_line(step) for step in steps if not isinstance(step, converge.Skipped)]
     lines.extend(size_line(found) for found in sized if isinstance(found, converge.Oversized))
-    lines.extend("%s is installed and no row names it" % runtime_text(runtime) for runtime, _, _ in retired)
     if not lines:
         return exits.OK
     print("The simulators do not match the spec:")
@@ -228,14 +239,19 @@ def size_line(found):
     return "%s is over bloat_gb%s; to erase it: xcrun simctl erase %s" % (row, holder, found.device_id)
 
 
-def retired_lines(retired):
-    """Each retired runtime, and the lines that would remove it for the person to run."""
+def retired_lines(retired, row_runtimes):
+    """Each retired runtime, and the lines that would remove it for the person to run. One whose
+    name is in `row_runtimes` is named by its identifier too."""
     images = None
     if any(is_empty for _, _, is_empty in retired):
         images = ios_simulator.runtime_images(cli.seconds_from(cli.LIST_TIMEOUT_SEAM, ios_simulator.LIST_TIMEOUT_SECONDS))
     lines = []
     for runtime, device_ids, is_empty in retired:
-        lines.append("retired: %s is installed and no row names it" % runtime_text(runtime))
+        if runtime.name in row_runtimes and ios_simulator.is_identifier(runtime.identifier):
+            lines.append("retired: %s (%s) is installed and no row's runtime_id names it" % (
+                runtime_text(runtime), runtime.identifier))
+        else:
+            lines.append("retired: %s is installed and no row names it" % runtime_text(runtime))
         if device_ids:
             lines.append("  xcrun simctl delete %s" % " ".join(device_ids))
         image_id = None if not is_empty or images is None else images.get(runtime.identifier)

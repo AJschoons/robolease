@@ -61,6 +61,13 @@ class Converged(CheckPool):
 
         self.assertSilent(self.check())
 
+    def test_prints_nothing_and_exits_0__for_check_when_no_row_names_an_available_ios_26_2(self):
+        """row 24: a retired runtime is not drift — the person may keep an older runtime, and a check that nags is ignored (017 D8; A1 "B")"""
+        self.given_devices(sim("Example Sim 1", 1), sim("Example Sim 2", 2),
+                           runtimes=[runtime("iOS 26.2", "com.apple.CoreSimulator.SimRuntime.iOS-26-2")])
+
+        self.assertSilent(self.check())
+
 
 # MARK: - R3 · drift is exit 1 with a summary naming what drifted and `robolease-admin converge` (D10, D5; D2.1–D2.3)
 # MARK: - R4 · `--check` never creates, deletes, erases or removes a runtime (D10, D12)
@@ -99,13 +106,6 @@ class Drift(CheckPool):
                            device_types=[MODEL])
 
         self.assertDrift(self.check(), "Example Sim 1")
-
-    def test_exits_1_naming_ios_26_2_and_robolease_admin_converge_with_no_call__for_check_when_no_row_names_an_available_ios_26_2(self):
-        """an installed iOS runtime no row names is drift, named — each one costs gigabytes nobody uses (D10 "a retired runtime"; D12; D2.3 "stdout names iOS 26.2")"""
-        self.given_devices(sim("Example Sim 1", 1), sim("Example Sim 2", 2),
-                           runtimes=[runtime("iOS 26.2", "com.apple.CoreSimulator.SimRuntime.iOS-26-2")])
-
-        self.assertDrift(self.check(), "iOS 26.2")
 
 
 # MARK: - R5 · `--check` has converge's sources: spec, live listing, store and cache (D5, D16)

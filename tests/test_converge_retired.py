@@ -6,7 +6,10 @@ lists each by name, the devices on it that carry no row's name by id only with a
 from `simctl runtime list -j`; it leaves out a line whose value is outside its form; and converge
 runs none of those lines.
 
-The `--check` row for a retired `iOS 26.2` is in `test_converge_check`, with the other drift.
+A retired runtime is not drift: `--check` neither counts nor prints one (017 D8). The dry run's
+line for a retired runtime that shares a row's runtime name also holds its identifier when
+that is in its form (017 D9). The `--check` row for a retired `iOS 26.2` alone is in
+`test_converge_check`, with the drift.
 
 Every command runs as `bin/robolease-admin` under `tests.support.scratch_env`, set up by
 `tests/lease_harness.py`. Now is the clock seam, `CLOCK`."""
@@ -29,6 +32,9 @@ OLDER_RUNTIME_ID = "com.apple.CoreSimulator.SimRuntime.iOS-25-4"
 IMAGE_ID = "00000000-0000-0000-0000-000000000040"
 SECOND_IMAGE_ID = "00000000-0000-0000-0000-000000000041"
 OLDER_IMAGE_ID = "00000000-0000-0000-0000-000000000042"
+# A runtime identifier outside its form: it holds a `;`.
+SHELL_RUNTIME_ID = SECOND_RUNTIME_ID + ";reboot"
+RETIRED_LINE = "retired:"
 # An image id outside D17's form (`[A-Za-z0-9._-]`, 1 to 128): it holds a `;`.
 SHELL_IMAGE_ID = "00000000-0000-0000-0000-000000000043;reboot"
 
@@ -118,15 +124,34 @@ class RetiredByIdentifier(RetiredPool):
         self.assertEqual([], lines_with(result.stdout, IMAGE_ID), result.stdout)
         self.assertNotIn(device_id(9), result.stdout)
 
-    def test_exits_1_naming_ios_27_2_and_robolease_admin_converge__for_check_when_every_row_carries_the_first_runtimes_id(self):
-        """the second `iOS 27.2` is drift under `--check` (D12; D10 "a retired runtime")"""
+    def test_prints_nothing_and_exits_0__for_check_when_every_row_carries_the_first_runtimes_id(self):
+        """row 22: a second `iOS 27.2` no row's `runtime_id` names is not drift — every session-start check would nag over a runtime the person keeps on purpose (017 D8; A1 "B")"""
         self.given_rows_with_runtime_id()
 
-        result = self.check()
+        self.assertSilent(self.check())
 
-        self.assertEqual(1, result.returncode, result.stderr)
-        self.assertIn(RUNTIME, result.stdout)
-        self.assertIn(CONVERGE_COMMAND, result.stdout)
+    def test_lists_the_second_runtime_by_name_and_identifier_and_exits_0__for_a_dry_run_when_every_row_carries_the_first_runtimes_id(self):
+        """row 23: the dry run names the namesake by its identifier too — its name alone reads as the runtime the rows use (017 D9)"""
+        self.given_rows_with_runtime_id()
+
+        result = self.converge()
+
+        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+        self.assertTrue(lines_beginning(result.stdout, RETIRED_LINE, RUNTIME, SECOND_RUNTIME_ID), result.stdout)
+
+    def test_names_ios_27_2_and_nothing_of_its_identifier__for_a_dry_run_when_the_second_runtimes_identifier_holds_a_semicolon(self):
+        """row 27: an identifier outside its form is never printed — other agents read this output (017 D9 "when the identifier passes `ios_simulator.is_identifier`"; D17)"""
+        self.given_devices(sim("Example Sim 1", 1, runtime_id=RUNTIME_ID), sim("Example Sim 2", 2, runtime_id=RUNTIME_ID),
+                           runtimes=[runtime(RUNTIME, RUNTIME_ID), runtime(RUNTIME, SHELL_RUNTIME_ID)])
+        self.fake.set_runtime_list({IMAGE_ID: runtime_image(IMAGE_ID, RUNTIME_ID, "27.2"),
+                                    SECOND_IMAGE_ID: runtime_image(SECOND_IMAGE_ID, SHELL_RUNTIME_ID, "27.2")})
+        self.given_rows_with_runtime_id()
+
+        result = self.converge()
+
+        self.assertTrue(lines_beginning(result.stdout, RETIRED_LINE, RUNTIME), result.stdout)
+        self.assertNotIn(SECOND_RUNTIME_ID, result.stdout)
+        self.assertNotIn("reboot", result.stdout)
 
     def test_lists_neither_runtime_as_retired__for_a_dry_run_when_the_rows_carry_no_runtime_id(self):
         """a row with no `runtime_id` names every runtime of its runtime's name, so neither `iOS 27.2` is retired (D12 "else by its `runtime` name, which covers every runtime with that name"; U2 "Remove the `runtime_id`s: neither is")"""
@@ -195,6 +220,28 @@ class RetiredInTheDryRun(RetiredPool):
         self.assertEqual([], lines_with(result.stdout, RUNTIME_DELETE_COMMAND), result.stdout)
         self.assertNotIn("reboot", result.stdout)
         self.assertIn(RETIRED, result.stdout)
+
+    def test_names_ios_26_2_without_its_identifier_and_exits_0__for_a_dry_run(self):
+        """row 25: a retired runtime whose name no row uses is printed by name alone, with no identifier (017 D9)"""
+        self.given_retired()
+
+        result = self.converge()
+
+        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+        self.assertTrue(lines_beginning(result.stdout, RETIRED_LINE, RETIRED), result.stdout)
+        self.assertNotIn(RETIRED_RUNTIME_ID, result.stdout)
+
+    def test_exits_1_naming_the_row_to_create_and_not_ios_26_2__for_check_when_slot_2s_device_is_not_listed(self):
+        """row 26: beside real drift, `--check` names the drift and still leaves the retired runtime out (017 D8 "does not print one")"""
+        self.pool = [sim("Example Sim 1", 1)]
+        self.given_retired()
+
+        result = self.check()
+
+        self.assertEqual(1, result.returncode, result.stdout + result.stderr)
+        self.assertIn("Example Sim 2", result.stdout)
+        self.assertIn(CONVERGE_COMMAND, result.stdout)
+        self.assertNotIn(RETIRED, result.stdout)
 
     def test_records_no_delete_and_no_runtime_delete__for_apply_or_check_beside_two_retired_runtimes(self):
         """converge prints the removal lines and runs none of them, in any mode — removing a runtime or the person's device is theirs to do (D12 "Converge runs none of those lines"; Out of scope "deleting a retired runtime or any device on one"; U2 "No such call is recorded")"""

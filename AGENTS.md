@@ -70,6 +70,12 @@ A row may also carry `runtime_id`, a runtime's identifier such as
 `com.apple.CoreSimulator.SimRuntime.iOS-27-2`; then a device matches it only on that runtime,
 which is how a row picks between two installed runtimes with one name.
 
+Every verb of both commands answers `--help`: it prints the verb's usage, what the verb does and
+one entry per option on standard output, and exits 0, reading no spec, store or listing, calling no
+`xcrun` and writing nothing. A `--help` anywhere among the verb's own arguments wins over the rest
+of the line; for `run`, a `--help` after `--` is the command's. `-h` is a usage error, as on the two
+commands themselves, and so is any abbreviation of `--help`.
+
 `robolease-admin converge [--apply | --check] [--spec PATH]` is a dry run by default: it prints what it would
 do and creates and deletes nothing, though it still refreshes the listing cache and reaps dead
 leases. With `--apply` it creates the device a row is missing, with the row's name, model and
@@ -86,14 +92,16 @@ device whose folder, the parent of its `dataPath`, holds more than that many gig
 with the `xcrun simctl erase` line that would empty it and the owner of a lease on it; a size it
 cannot read is printed as unknown. A retired runtime is an available runtime whose name
 begins `iOS ` and that no row names. A row names a runtime by its `runtime_id` when it has one, else by its
-`runtime` name. Converge lists each, with an `xcrun simctl delete` line for the devices on it that
-carry no row's name, or, when no device is on it and its image id can be read, an
-`xcrun simctl runtime delete` line. Converge never erases a device or removes a runtime, and neither finding
-changes the exit status above. `converge --check` creates, deletes and erases nothing: it prints
+`runtime` name. Converge without `--check` lists each, with an `xcrun simctl delete` line for the
+devices on it that carry no row's name, or, when no device is on it and its image id can be read,
+an `xcrun simctl runtime delete` line. A retired runtime whose name a row's `runtime` carries is
+listed with its identifier too, when the identifier is in its form. Converge never erases a device
+or removes a runtime, and neither finding changes the exit status above. `converge --check` creates, deletes and erases nothing: it prints
 nothing and exits 0 when the simulators match the spec, and otherwise prints a short summary of what
 differs and exits 1. A row to create, an off-spec device, several devices with a row's name, an
-ambiguous runtime name, a `runtime_id` that names a runtime with another name, a retired runtime and
-an oversized device all differ; a skipped row and an unknown size do not.
+ambiguous runtime name, a `runtime_id` that names a runtime with another name and an oversized
+device all differ; a skipped row, an unknown size and a retired runtime do not, and `--check` prints
+no retired runtime.
 
 `robolease-admin init [--prefix TEXT] [--spec PATH]` writes a spec, with `"bloat_gb": 10`, from a
 live listing, and never overwrites: a file already at the path, or one that appears before the

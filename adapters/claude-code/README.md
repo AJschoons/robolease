@@ -27,6 +27,13 @@ on the `PATH` that Claude Code runs hooks with**; without it, a session start th
 shows a message, session end does nothing, and the guard refuses every command that touches a
 device.
 
+**When the path the hooks name holds no checkout**, because it was moved or deleted, the guard
+refuses nothing and says nothing: each guard command checks for the guard script and exits 0
+without running anything when it is not there. Session start and session end fail, so the session
+starts with no device, and the person sees the hook's error. This is not the case of a `robolease`
+missing from `PATH` above. That a hook's error is shown to the person, and that a tool call goes
+ahead when its hook exits 0 and prints nothing, are Claude Code's, from its documentation.
+
 That Claude Code shows a hook's message to the person, and that the exports below reach the
 session's later shell commands, are Claude Code's, from its documentation; this repository's
 tests check what the hook prints and writes.

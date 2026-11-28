@@ -12,14 +12,19 @@ from robolease import _entry, broker, exits, files, listing, liveness, runner, s
 from robolease.drivers import ios_simulator
 
 PROG = "robolease"
-SUMMARY = """Lease simulators and devices to agents.
-
-verbs:
-  acquire  lease a pool device to an owner and print the lease as one line of JSON
-  status   show every slot in the pool and who holds it
-  release  give the owner's leases back and shut their devices down
-  run      run a command with pool devices leased to it, given back when it ends
-  rules    print the rules for using a leased device"""
+VERB_WORDS = (
+    ("acquire", ("lease a pool device to an owner and print the lease as one line of JSON",)),
+    ("status", ("show every slot in the pool and who holds it",)),
+    ("release", ("give the owner's leases back and shut their devices down",)),
+    ("run", ("run a command with pool devices leased to it, given back when it ends",)),
+    ("rules", ("print the rules for using a leased device",)),
+)
+# SUMMARY's verb column: the longest verb's width plus one.
+VERB_WIDTH = 8
+HELP_OPTION = "--help"
+HELP_LINE = "print this help and exit"
+RUN_COMMAND_USAGE = " -- command [argument ...]"
+LISTING_HELP = "a saved xcrun simctl list -j document to read in place of a live listing"
 
 RULES = """RoboLease usage rules
 
@@ -65,7 +70,7 @@ RETRY_WAIT_SEAM = "_ROBOLEASE_LIST_RETRY_WAIT"
 WAIT_POLL_SEAM = "_ROBOLEASE_WAIT_POLL"
 WAIT_POLL_SECONDS = 1
 CONVERGE_COMMAND = "robolease-admin converge"
-VERBS = ("acquire", "status", "release", "run", "rules")
+VERBS = tuple(verb for verb, _ in VERB_WORDS)
 DOUBLE_DASH = "--"
 RUN_OWNER_FORM = "run-%d"
 RUN_TIME_LIMIT_SECONDS = 600
@@ -116,34 +121,78 @@ def _runtime(text):
     return text
 
 
+def verb_summary(heading, verb_words, width):
+    """A command's text for its `--help`: `heading`, then each verb and its words, their later lines
+    indented under the first."""
+    lines = [heading, "", "verbs:"]
+    for verb, words in verb_words:
+        lines.append("  %-*s %s" % (width, verb, words[0]))
+        lines.extend(" " * (width + 3) + more for more in words[1:])
+    return "\n".join(lines)
+
+
+SUMMARY = verb_summary("Lease simulators and devices to agents.", VERB_WORDS, VERB_WIDTH)
+
+
+def new_parser(parser_class, prog, verb, verb_words):
+    """A verb's parser, its description the verb's words in its command's `--help`."""
+    words = dict(verb_words)[verb]
+    return parser_class(prog="%s %s" % (prog, verb), description=" ".join(words), add_help=False, allow_abbrev=False)
+
+
+def asks_for_help(verb, args):
+    """Whether `--help` is among the verb's own arguments: for `run`, those before the first `--`."""
+    own = args[:args.index(DOUBLE_DASH)] if verb == "run" and DOUBLE_DASH in args else args
+    return HELP_OPTION in own
+
+
+def verb_help(parser, usage_tail=""):
+    """The verb's help: its usage, with `usage_tail` after the options, its words, and its options."""
+    if usage_tail:
+        parser.usage = parser.format_usage()[len("usage: "):].rstrip("\n").replace("%", "%%") + usage_tail
+    return parser.format_help()
+
+
 def _parser(verb):
-    parser = _Parser(prog="%s %s" % (PROG, verb), add_help=False, allow_abbrev=False)
+    parser = new_parser(_Parser, PROG, verb, VERB_WORDS)
     if verb == "rules":
         return parser
-    parser.add_argument("--spec", metavar="PATH")
-    parser.add_argument("--listing", metavar="PATH")
+    parser.add_argument("--spec", metavar="PATH",
+                        help="the pool spec; else ROBOLEASE_SPEC, else %s" % DEFAULT_SPEC)
+    parser.add_argument("--listing", metavar="PATH", help=LISTING_HELP)
     if verb == "acquire":
-        parser.add_argument("--owner")
-        parser.add_argument("--runtime", type=_runtime)
-        parser.add_argument("--wait", metavar="SECONDS", type=_whole_number(1, None))
-        parser.add_argument("--cwd", metavar="PATH")
-        parser.add_argument("--owner-pid", metavar="PID", type=_whole_number(0, broker.LARGEST_PID), default=0)
+        parser.add_argument("--owner", help="who holds the lease: 1 to 128 characters from A-Z a-z 0-9 . _ : -; "
+                                            "else ROBOLEASE_OWNER")
+        parser.add_argument("--runtime", type=_runtime, help="lease only a device on the runtime of this name")
+        parser.add_argument("--wait", metavar="SECONDS", type=_whole_number(1, None),
+                            help="when no device is free, wait in the queue up to SECONDS instead of exiting 3")
+        parser.add_argument("--cwd", metavar="PATH", help="the folder the lease records; else the current one")
+        parser.add_argument("--owner-pid", metavar="PID", type=_whole_number(0, broker.LARGEST_PID), default=0,
+                            help="the owner's process: the lease is reaped once it is gone; 0, the default, for none")
         parser.add_argument("--ttl", metavar="SECONDS", type=_whole_number(1, None),
-                            default=broker.DEFAULT_TIME_LIMIT_SECONDS)
-        parser.add_argument("--inherit", action="store_true")
+                            default=broker.DEFAULT_TIME_LIMIT_SECONDS,
+                            help="with no process to watch, the lease is reaped SECONDS after its last renewal; "
+                                 "%d by default" % broker.DEFAULT_TIME_LIMIT_SECONDS)
+        parser.add_argument("--inherit", action="store_true",
+                            help="first take over the leases of other owners that record this --owner-pid")
     elif verb == "release":
-        parser.add_argument("--owner")
-        parser.add_argument("--slot", metavar="N", type=_whole_number(1, None))
-        parser.add_argument("--no-shutdown", action="store_true")
-        parser.add_argument("--keep-pid-evidence", action="store_true")
+        parser.add_argument("--owner", help="whose leases to give back; else ROBOLEASE_OWNER")
+        parser.add_argument("--slot", metavar="N", type=_whole_number(1, None), help="give back slot N's lease only")
+        parser.add_argument("--no-shutdown", action="store_true", help="leave the devices running")
+        parser.add_argument("--keep-pid-evidence", action="store_true",
+                            help="give back only the leases that record no process")
     elif verb == "run":
-        parser.add_argument("--devices", metavar="N", type=_whole_number(0, None), default=1)
-        parser.add_argument("--runtime", type=_runtime)
-        parser.add_argument("--wait", metavar="SECONDS", type=_whole_number(1, None))
-        parser.add_argument("--ttl", metavar="SECONDS", type=_whole_number(1, None), default=RUN_TIME_LIMIT_SECONDS)
-        parser.add_argument("--no-shutdown", action="store_true")
+        parser.add_argument("--devices", metavar="N", type=_whole_number(0, None), default=1,
+                            help="how many devices to lease, 1 by default; 0 leases none")
+        parser.add_argument("--runtime", type=_runtime, help="lease only devices on the runtime of this name")
+        parser.add_argument("--wait", metavar="SECONDS", type=_whole_number(1, None),
+                            help="when too few devices are free, wait in the queue up to SECONDS instead of exiting 3")
+        parser.add_argument("--ttl", metavar="SECONDS", type=_whole_number(1, None), default=RUN_TIME_LIMIT_SECONDS,
+                            help="if this wrapper's start time cannot be read, its leases are reaped SECONDS after "
+                                 "its last renewal; %d by default" % RUN_TIME_LIMIT_SECONDS)
+        parser.add_argument("--no-shutdown", action="store_true", help="leave the devices running when the command ends")
     else:
-        parser.add_argument("--json", action="store_true")
+        parser.add_argument("--json", action="store_true", help="print the pool as one JSON object")
     return parser
 
 
@@ -157,6 +206,10 @@ def main(argv=None):
 
 def _run_verb(verb, args):
     parser = _parser(verb)
+    parser.add_argument(HELP_OPTION, action="store_true", help=HELP_LINE)
+    if asks_for_help(verb, args):
+        sys.stdout.write(verb_help(parser, RUN_COMMAND_USAGE if verb == "run" else ""))
+        return exits.OK
     try:
         options = parse_run_line(parser, args) if verb == "run" else parser.parse_args(args)
         if verb == "acquire":

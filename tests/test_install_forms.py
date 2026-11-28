@@ -3,7 +3,8 @@ at session start and at session end, and the guard before the shell and the simu
 hooks map for `settings.json`, naming the checkout where the plugin names its own folder; neither
 sets a `timeout`, and only the guard's groups a `matcher`. The marketplace file `.claude-plugin/marketplace.json` at the
 repository root lists the plugin under D16's names, and the skill `skills/robolease/SKILL.md`
-opens with its `name` and `description`.
+opens with its `name` and `description`. Each guard command tests for its script file before it
+runs it, and no other command does (017 D2, D3); no hook has `args`, `timeout` or `onFailure`.
 
 It reads files only and starts no subprocess, so it needs no `tests.support.scratch_env`."""
 import json
@@ -23,7 +24,10 @@ CHECKOUT_PLACEHOLDER = "/path/to/robolease"
 SNIPPET_PLUGIN_FOLDER = "/path/to/robolease/adapters/claude-code"
 SESSION_START_COMMAND = '/usr/bin/python3 "${CLAUDE_PLUGIN_ROOT}/scripts/robolease_hook.py" session-start'
 SESSION_END_COMMAND = '/usr/bin/python3 "${CLAUDE_PLUGIN_ROOT}/scripts/robolease_hook.py" session-end'
-GUARD_COMMAND = '/usr/bin/python3 "${CLAUDE_PLUGIN_ROOT}/scripts/robolease_guard.py"'
+GUARD_SCRIPT_TEXT = '"${CLAUDE_PLUGIN_ROOT}/scripts/robolease_guard.py"'
+GUARD_COMMAND = '[ -f %s ] || exit 0; /usr/bin/python3 %s' % (GUARD_SCRIPT_TEXT, GUARD_SCRIPT_TEXT)
+GUARD_COMMAND_FORM = '[ -f "%s" ] || exit 0; /usr/bin/python3 "%s"'
+WIDENING_KEYS = ("args", "timeout", "onFailure")
 GUARD_MATCHERS = ["Bash", "mcp__Claude_Code_iOS_Simulator__.*"]
 FRONT_MATTER_FENCE = "---"
 
@@ -96,12 +100,12 @@ class SettingsSnippet(unittest.TestCase):
         self.assertEqual(self.plugin, json.loads(self.text.replace(SNIPPET_PLUGIN_FOLDER, PLUGIN_ROOT)))
 
     def test_runs_the_plugins_command_for_each_event__once_both_name_this_checkout(self):
-        """with `/path/to/robolease` replaced by the checkout and `${CLAUDE_PLUGIN_ROOT}` by the plugin's folder, both forms run `/usr/bin/python3 "<checkout>/adapters/claude-code/scripts/robolease_hook.py" <event>`, event for event (U2 check 7)"""
+        """with `/path/to/robolease` replaced by the checkout and `${CLAUDE_PLUGIN_ROOT}` by the plugin's folder, both forms run `/usr/bin/python3 "<checkout>/adapters/claude-code/scripts/robolease_hook.py" <event>` at session start and end, and the guard behind a test for its file before a tool, event for event (U2 check 7; 017 D2, row 9)"""
         script = PLUGIN / "scripts" / "robolease_hook.py"
         guard = PLUGIN / "scripts" / "robolease_guard.py"
         expected = {"SessionStart": '/usr/bin/python3 "%s" session-start' % script,
                     "SessionEnd": '/usr/bin/python3 "%s" session-end' % script,
-                    "PreToolUse": '/usr/bin/python3 "%s"' % guard}
+                    "PreToolUse": GUARD_COMMAND_FORM % (guard, guard)}
         for event, command in expected.items():
             with self.subTest(event=event):
                 from_snippet = command_of(self.snippet, event).replace(CHECKOUT_PLACEHOLDER, str(ROOT))
@@ -121,6 +125,25 @@ class SettingsSnippet(unittest.TestCase):
                           [hook for hook in hooks if "timeout" in hook],
                           [group.get("matcher") for group in events.get("PreToolUse", [])]))
         self.assertTrue(hooks, self.snippet)
+
+
+# MARK: - 017 D3 · only the guard commands changed; no hook widened (row 10)
+
+class CommandsThatCannotBlock(unittest.TestCase):
+
+    def test_keeps_the_session_start_and_session_end_strings_and_no_hook_has_args_timeout_or_on_failure__in_both_forms(self):
+        """row 10: session start and end keep the base's commands, their failure being the one sign left that the checkout is gone, and no hook gains `args`, `timeout` or `onFailure` (017 D2, D3)"""
+        plugin, snippet = read_json(HOOKS), read_json(SNIPPET)
+        from_snippet = [command_of(snippet, event).replace(SNIPPET_PLUGIN_FOLDER, PLUGIN_ROOT)
+                        for event in ("SessionStart", "SessionEnd")]
+        hooks = [hook for document in (plugin, snippet) for groups in document.get("hooks", {}).values()
+                 for group in groups for hook in group.get("hooks", [])]
+
+        self.assertEqual([SESSION_START_COMMAND, SESSION_END_COMMAND],
+                         [command_of(plugin, "SessionStart"), command_of(plugin, "SessionEnd")])
+        self.assertEqual([SESSION_START_COMMAND, SESSION_END_COMMAND], from_snippet)
+        self.assertEqual([], [hook for hook in hooks if any(key in hook for key in WIDENING_KEYS)])
+        self.assertTrue(hooks)
 
 
 # MARK: - R9 · the marketplace file lists the plugin under D16's names (D16; U2 check 8)

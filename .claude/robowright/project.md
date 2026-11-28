@@ -18,6 +18,8 @@ Every `robolease-015-clear-keep` row of §5 verified on 2026-11-27 on a branch b
 Every `robolease-006-reserve` row of §5 verified on 2026-11-27 on a branch based at a6d2ce7.
 The Android real-device rules of §7, and the emulator trap of §12, verified on 2026-11-27 on a
 branch based at a82e4a1; the rule on an `adb` client of another version is read, not run.
+Every `robolease-017-dogfood-fixes` row of §5, and the install-forms, `converge --check` and
+retired-runtimes rows it changed, verified on 2026-11-28 on a branch based at 8c1c234.
 
 ## 1 · Identity
 
@@ -167,6 +169,8 @@ adds its row:
 | A reservation every command keeps | `/usr/bin/python3 -m unittest tests.test_reservation_stays` | `robolease-006-reserve` |
 | `unreserve` | `/usr/bin/python3 -m unittest tests.test_unreserve` | `robolease-006-reserve` |
 | Reservations in the store | `/usr/bin/python3 -m unittest tests.test_reservation_store` | `robolease-006-reserve` |
+| A guard command with its script missing | `/usr/bin/python3 -m unittest tests.test_guard_missing_script` | `robolease-017-dogfood-fixes` |
+| A verb's `--help` | `/usr/bin/python3 -m unittest tests.test_verb_help` | `robolease-017-dogfood-fixes` |
 | Personal-details check, whole tree | `/usr/bin/python3 tools/check_personal_details.py`; the runner also runs it with `--commits main..HEAD` | `robolease-000-bootstrap` |
 
 - **Verdict lines**: `Ran N tests in …` then `OK`, or `FAILED (failures=F, errors=E)`; exit code
