@@ -20,6 +20,12 @@ The Android real-device rules of §7, and the emulator trap of §12, verified on
 branch based at a82e4a1; the rule on an `adb` client of another version is read, not run.
 Every `robolease-017-dogfood-fixes` row of §5, and the install-forms, `converge --check` and
 retired-runtimes rows it changed, verified on 2026-11-28 on a branch based at 8c1c234.
+The two lock sentences of §7, rewritten by `robolease-018-parallel-ios-followup`, read against the
+launcher's lock loop on 2026-11-29 on a branch based at 3648fa3; nothing has run the Android take
+and release. The iOS take ran on 2026-11-29 on that branch. The `simctl` rule of §7 rests
+on `robolease-016-parallel-ios`, which ran `simctl` cycles at once on separately leased scratch
+devices, and on that branch's spike, which ran one such cycle in each mixed round beside builds and
+tests.
 
 ## 1 · Identity
 
@@ -212,13 +218,15 @@ adds its row:
 - The pool spec and the lease store it uses are under the session's scratch directory, passed by
   the tool's own flag or environment override. It never reads or writes the machine's real spec or
   store.
-- One `simctl` command at a time. Never `simctl shutdown all`, `simctl erase all` or
-  `killall Simulator`.
+- One `simctl` command at a time on any one device. Commands run at once only on devices each held
+  by a separate lease. Never `simctl shutdown all`, `simctl erase all` or `killall Simulator`.
 - Evidence (the command, its output, a `simctl list` before and after) goes to
   `<session_dir>/evidence/<unit>/`.
 - **Lock**: `ios-build`, added to `run.json.locks` by the brief. It protects simulator state shared
-  by every session on the machine. The launcher holds it for the session, per the machine profile
-  → Launch → Concurrency; a session never takes or releases it by hand.
+  by every session on the machine. The launcher only refuses to start a second holder; it never
+  creates or removes the lock. The session takes it before its first device or build command, and
+  again on every resume, and releases it at handoff and on every stop. The Robowright iOS plugin's
+  lock section (its §6) says how, and what a failed take means.
 
 **An Android real-device check** runs only when the brief asks for one, under these rules:
 
@@ -250,8 +258,14 @@ adds its row:
   is listed in the change description. An emulator writes files in the user's home whatever its
   AVD home, under the Android directory and beside it.
 - **Lock**: `android-emulator`, added to `run.json.locks` by the brief. It protects the emulators,
-  console ports and adb servers shared by every session on the machine; the launcher holds it, as
-  for `ios-build`.
+  console ports and adb servers shared by every session on the machine. The launcher only refuses
+  to start a second holder, at `<sessions root>/.android-emulator-lock`; it never creates or
+  removes the lock. The session takes it before its first `emulator` or `adb` command, and again
+  on every resume: `mkdir` of that path with no `-p`, then the session directory as the first line
+  of `owner` inside it. It releases it at handoff and on every stop, with `rm -rf` of that
+  directory, only when `owner` names this session. If the `mkdir` fails: `owner` names this
+  session → continue; a live holder → stop; a stale holder → clear it, retake it, and note it in
+  the ledger.
 
 ## 8 · Regression sweep
 
