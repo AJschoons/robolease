@@ -23,6 +23,13 @@ is usually in `$ROBOLEASE_DEVICE_ID` in your shell commands, but that variable m
 `robolease rules` prints the rules for using a leased device, getting one by hand, and giving it
 back. Run it before doing any of those.
 
+## Slots by number
+
+`--slot <N>` on `acquire` or `run` leases slot N alone. A slot the pool marks on request is leased
+only that way: session start, a bare `acquire` and a bare `run` never get one. Lease by slot only
+when the project's instructions or the person name the slot. Exit 3 from a request without
+`--slot` is never a reason to try `--slot`.
+
 ## Physical iPhones and iPads
 
 A session never gets a physical device unless it asks for one:

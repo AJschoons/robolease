@@ -199,7 +199,6 @@ class RunUsage(RunPool):
             ("kind-tv", ("--kind", "tv")),
             ("slot-0", ("--slot", "0")),
             ("slot-x", ("--slot", "x")),
-            ("slot-1", ("--slot", "1")),
             ("slot-99", ("--slot", "99")),
             ("simulator-slot-20", ("--kind", "ios-simulator", "--slot", "20")),
             ("slot-20-runtime", ("--slot", "20", "--runtime", "iOS 27.2")),

@@ -316,20 +316,24 @@ def reason_to_reap(lease, slots, now, owner_is_gone, spared_owner):
 
 
 def acquire(kind, default_runtime, slots, leases, owner, runtime, evidence, cwd, now, ahead):
-    """Grants `owner` a slot of `kind` from `slots`, which are that kind's, adding its lease to
-    `leases`. `runtime` is None for a bare acquire. An owner holding several of the kind acts on its
-    lowest-slot held lease whose runtime matches; that renewal is never refused by the queue. A
-    holder asking for another runtime moves: its lowest-slot held lease of the kind is removed only
-    once a new one is granted. A new slot is never one the tickets `ahead` speak for. Returns
-    Granted, Exhausted, Unmeetable, or DefaultRuntimeAbsent."""
+    """Grants `owner` an ordinary slot of `kind` from `slots`, which are that kind's, adding its
+    lease to `leases`. `runtime` is None for a bare acquire. An owner holding several ordinary slots
+    of the kind acts on its lowest-slot held lease whose runtime matches; that renewal is never
+    refused by the queue. A holder asking for another runtime moves: its lowest-slot held lease on an
+    ordinary slot of the kind is removed only once a new one is granted. A lease on an on-request
+    slot is neither renewed nor moved. Whether the default runtime is listed reads every slot.
+    A new slot is never one the tickets `ahead` hold back. Returns Granted, Exhausted, Unmeetable,
+    or DefaultRuntimeAbsent."""
     wanted = default_runtime if runtime is None else runtime
-    held = [lease for lease in held_leases(leases, owner, None) if lease["kind"] == kind]
+    on_request = {slot.row.slot for slot in slots if slot.row.on_request}
+    held = [lease for lease in held_leases(leases, owner, None) if lease["kind"] == kind and lease["slot"] not in on_request]
     matching = [lease for lease in held if runtime is None or _carries(lease["runtime"], wanted)]
     if matching:
         matching[0].update(renewed_at=now, evidence=evidence, cwd=cwd)
         return Granted(matching[0])
     if runtime is None and not lists_default_runtime(default_runtime, slots):
         return DefaultRuntimeAbsent(default_runtime)
+    slots = ordinary(slots)
     if not leasable(slots, wanted):
         return Unmeetable(wanted, 0)
     candidates = free_in_choice_order(slots, leases, wanted, ahead)
@@ -343,13 +347,14 @@ def acquire(kind, default_runtime, slots, leases, owner, runtime, evidence, cwd,
 
 
 def grant(default_runtime, slots, leases, owner, count, runtime, evidence, cwd, now, ahead):
-    """Grants `owner` `count` new leases, all or none, adding them to `leases`; it never renews or
-    reuses one `owner` already holds, and never takes a slot the tickets `ahead` speak for.
-    Returns Granted with the leases in slot order, Exhausted, Unmeetable when the pool could never
-    give `count`, or DefaultRuntimeAbsent."""
+    """Grants `owner` `count` new leases on ordinary slots, all or none, adding them to `leases`; it
+    never renews or reuses one `owner` already holds, and never takes a slot the tickets `ahead`
+    hold back. Returns Granted with the leases in slot order, Exhausted, Unmeetable when the
+    ordinary slots could never give `count`, or DefaultRuntimeAbsent, which reads every slot."""
     wanted = default_runtime if runtime is None else runtime
     if runtime is None and not lists_default_runtime(default_runtime, slots):
         return DefaultRuntimeAbsent(default_runtime)
+    slots = ordinary(slots)
     if count > len(leasable(slots, wanted)):
         return Unmeetable(wanted, len(leasable(slots, wanted)))
     candidates = free_in_choice_order(slots, leases, wanted, ahead)
@@ -359,6 +364,11 @@ def grant(default_runtime, slots, leases, owner, count, runtime, evidence, cwd, 
                      key=lambda lease: lease["slot"])
     leases.extend(granted)
     return Granted(granted)
+
+
+def ordinary(slots):
+    """The slots a request with no `--slot` may be granted: those not on request."""
+    return [slot for slot in slots if not slot.row.on_request]
 
 
 def lists_default_runtime(default_runtime, slots):
@@ -371,79 +381,80 @@ def leasable(slots, wanted):
 
 
 def free_in_choice_order(slots, leases, wanted, ahead):
-    """Free slots whose runtime contains `wanted` and no ticket `ahead` wants, a booted device
+    """Free slots whose runtime contains `wanted` and no ticket `ahead` holds back, a booted device
     first, then the lowest slot."""
     candidates = [slot for slot in slots
                   if state_of(slot, leases) == FREE and _carries(slot.row.runtime, wanted)
-                  and not any(_carries(slot.row.runtime, ticket["runtime"]) for ticket in ahead)]
+                  and not any(holds_back(ticket, slot) for ticket in ahead)]
     return sorted(candidates, key=lambda slot: (not device_of(slot).booted, slot.row.slot))
 
 
-def acquire_hardware(slots, leases, owner, slot_number, evidence, cwd, now, ahead):
-    """Grants `owner` a hardware slot from `slots`, which are the kind's: slot `slot_number`, or the
-    lowest free one when it is None. An owner holding the slot asked for, or for a kind request any
-    of the kind, renews its lowest such lease, usable or not; an owner holding another moves, its
-    old lease removed only once the new one is granted. A new slot is never one a ticket `ahead`
-    holds back. Returns Granted, Exhausted when a usable device the request could have is held,
-    reserved or held back, else Unavailable."""
-    held = [lease for lease in held_leases(leases, owner, None) if lease["kind"] in {slot.row.kind for slot in slots}]
+def acquire_without_runtime(slots, leases, owner, slot_number, evidence, cwd, now, ahead):
+    """Grants `owner` slot `slot_number` from `slots`, which are its kind's, or, when it is None, the
+    lowest free hardware slot. An owner holding the slot asked for, or for a kind request any of the
+    kind, renews its lowest such lease, usable or not; otherwise the new lease is added beside any
+    the owner holds. A new slot is never one a ticket `ahead` holds back. Returns Granted, Exhausted
+    when a device the request could have is held, reserved or held back, else Unavailable."""
     renewable = renewable_leases(slots, leases, owner, slot_number)
     if renewable:
         renewable[0].update(renewed_at=now, evidence=evidence, cwd=cwd)
         return Granted(renewable[0])
-    outcome = grant_hardware(slots, leases, owner, 1, slot_number, evidence, cwd, now, ahead)
+    outcome = grant_without_runtime(slots, leases, owner, 1, slot_number, evidence, cwd, now, ahead)
     if isinstance(outcome, Granted):
-        if held:
-            leases.remove(held[0])
         return Granted(outcome.lease[0])
     return outcome
 
 
 def renewable_leases(slots, leases, owner, slot_number):
-    """`owner`'s held leases of the kind of `slots` that a hardware request renews, lowest slot
-    first: the one on `slot_number`, or any when it is None."""
+    """`owner`'s held leases of the kind of `slots` that a slot or hardware request renews, lowest
+    slot first: the one on `slot_number`, or any when it is None."""
     kinds = {slot.row.kind for slot in slots}
     return [lease for lease in held_leases(leases, owner, None)
             if lease["kind"] in kinds and slot_number in (None, lease["slot"])]
 
 
-def grant_hardware(slots, leases, owner, count, slot_number, evidence, cwd, now, ahead):
-    """Grants `owner` `count` new hardware leases from `slots`, the kind's, all or none: slot
-    `slot_number` alone when it is not None. Never takes a slot a ticket `ahead` holds back.
-    Returns Granted with the leases in slot order, Exhausted when enough usable devices exist but
-    too few are free, else Unavailable naming the slots asked for."""
-    wanted = wanted_hardware(slots, slot_number)
+def grant_without_runtime(slots, leases, owner, count, slot_number, evidence, cwd, now, ahead):
+    """Grants `owner` `count` new leases from `slots`, the kind's, all or none: slot `slot_number`
+    alone when it is not None, else hardware slots. Never takes a slot a ticket `ahead` holds back.
+    Returns Granted with the leases in slot order, Exhausted when enough slots with a usable device
+    of their own exist but too few are free, else Unavailable naming the slots asked for."""
+    wanted = wanted_without_runtime(slots, slot_number)
     free = [slot for slot in wanted if state_of(slot, leases) == FREE
             and not any(holds_back(ticket, slot) for ticket in ahead)]
     if len(free) >= count:
         granted = [new_lease(slot, owner, evidence, cwd, now) for slot in free[:count]]
         leases.extend(granted)
         return Granted(granted)
-    if sum(1 for slot in wanted if slot.matches) >= count:
+    if sum(1 for slot in wanted if device_of(slot) is not None) >= count:
         return Exhausted(None, sum(1 for ticket in ahead if any(holds_back(ticket, slot) for slot in wanted)))
     return Unavailable([slot.row.slot for slot in wanted])
 
 
-def wanted_hardware(slots, slot_number):
+def wanted_without_runtime(slots, slot_number):
     return slots if slot_number is None else [slot for slot in slots if slot.row.slot == slot_number]
 
 
 def holds_back(ticket, slot):
-    """Whether a hardware ticket speaks for `slot`: its own slot, or every slot of the kind."""
-    return ticket.get("slot") in (None, slot.row.slot)
+    """Whether a ticket of `slot`'s kind speaks for it: a slot ticket for its own slot alone; else
+    a hardware ticket for every slot of the kind, and a simulator ticket for each ordinary slot
+    whose runtime carries the ticket's."""
+    if ticket.get("slot") is not None:
+        return ticket["slot"] == slot.row.slot
+    if is_hardware(slot.row):
+        return True
+    return not slot.row.on_request and _carries(slot.row.runtime, ticket["runtime"])
 
 
 def wake_candidates(slots, leases, slot_number, sleeping_reason):
     """The slots a hardware request could be granted, neither leased nor reserved, whose device is
     listed but not usable for `sleeping_reason` alone, in slot order."""
-    return [slot for slot in wanted_hardware(slots, slot_number)
+    return [slot for slot in wanted_without_runtime(slots, slot_number)
             if state_of(slot, leases) == UNAVAILABLE and slot.listed_id is not None and slot.reason == sleeping_reason]
 
 
 def blocking_count(slots, wanted, ahead):
-    """How many tickets `ahead` want a slot that a request for `wanted` could have."""
-    return sum(1 for ticket in ahead
-               if any(_carries(slot.row.runtime, ticket["runtime"]) for slot in leasable(slots, wanted)))
+    """How many tickets `ahead` hold back a slot that a request for `wanted` could have."""
+    return sum(1 for ticket in ahead if any(holds_back(ticket, slot) for slot in leasable(slots, wanted)))
 
 
 def _carries(runtime, wanted):
@@ -518,7 +529,7 @@ def slot_entry(slot, leases):
     if is_hardware(slot.row):
         return hardware_entry(slot, state, lease)
     device = device_of(slot)
-    return {
+    entry = {
         "slot": slot.row.slot,
         "kind": slot.row.kind,
         "name": slot.row.name,
@@ -533,6 +544,9 @@ def slot_entry(slot, leases):
         "note": None if slot.reservation is None else slot.reservation["note"],
         "reserved_at": None if slot.reservation is None else slot.reservation["reserved_at"],
     }
+    if slot.row.on_request:
+        entry["on_request"] = True
+    return entry
 
 
 def hardware_entry(slot, state, lease):

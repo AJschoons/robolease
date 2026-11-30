@@ -9,11 +9,12 @@ from robolease.drivers import ios_device, ios_simulator
 SCHEMA = 1
 KINDS = (ios_simulator.KIND, ios_device.KIND)
 TEXT_FIELDS = ("name", "model", "runtime")
-SIMULATOR_ONLY_FIELDS = ("model", "runtime", "runtime_id")
+SIMULATOR_ONLY_FIELDS = ("model", "runtime", "runtime_id", "on_request")
 
 # `runtime_id` is None for a row matched by its runtime's name alone. A device row has `udid` and
-# None for `model`, `runtime` and `runtime_id`; a simulator row has None for `udid`.
-Row = collections.namedtuple("Row", "slot kind name model runtime runtime_id udid")
+# None for `model`, `runtime` and `runtime_id`; a simulator row has None for `udid`. `on_request` is
+# True for a slot only `--slot N` leases, and always False on a device row.
+Row = collections.namedtuple("Row", "slot kind name model runtime runtime_id udid on_request")
 # `bloat_gb` is None when the spec has no size limit.
 Spec = collections.namedtuple("Spec", "path default_runtime rows bloat_gb")
 
@@ -86,7 +87,11 @@ def _row(path, entry):
     runtime_id = entry.get("runtime_id")
     if "runtime_id" in entry and not (isinstance(runtime_id, str) and ios_simulator.is_identifier(runtime_id)):
         raise files.Unreadable(path, "%s: runtime_id is not 1 to 128 characters from A-Z a-z 0-9 . _ -" % where)
-    return Row(entry["slot"], entry["kind"], entry["name"], entry["model"], entry["runtime"], runtime_id, None)
+    on_request = entry.get("on_request", False)
+    if not isinstance(on_request, bool):
+        raise files.Unreadable(path, "%s: on_request is not true or false" % where)
+    return Row(entry["slot"], entry["kind"], entry["name"], entry["model"], entry["runtime"], runtime_id, None,
+               on_request)
 
 
 def _device_row(path, entry, where):
@@ -97,7 +102,7 @@ def _device_row(path, entry, where):
             raise files.Unreadable(path, "%s: an %s row carries no %s" % (where, ios_device.KIND, field))
     if not ios_device.is_udid(entry.get("udid")):
         raise files.Unreadable(path, "%s: udid is not 1 to 64 characters from A-Z a-z 0-9 -" % where)
-    return Row(entry["slot"], entry["kind"], entry["name"], None, None, None, entry["udid"])
+    return Row(entry["slot"], entry["kind"], entry["name"], None, None, None, entry["udid"], False)
 
 
 def _is_size_limit(value):

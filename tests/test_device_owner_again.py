@@ -1,8 +1,8 @@
 """The owner asks again (robolease-013 D14; U2 checks 3 and 5): `acquire --kind ios-device` by an
 owner holding a device lease renews its lowest-slot one, usable or not; `acquire --slot M` renews
-the owner's lease on M, or moves the owner there from another device slot, the old lease removed
-only once M is granted; and the kinds do not see each other, so a bare `acquire` by a device holder
-is a new simulator request and a device request by a simulator holder a new device request.
+the owner's lease on M, or grants M beside the owner's other leases (robolease-019 D5); and the
+kinds do not see each other, so a bare `acquire` by a device holder is a new simulator request
+and a device request by a simulator holder a new device request.
 
 Every command runs as `bin/robolease` under `tests.support.scratch_env`, set up by
 `tests/lease_harness.py`. Now is the clock seam, `CLOCK`. A held lease was acquired and last renewed
@@ -106,12 +106,12 @@ class RenewsTheHeldDevice(TwoPhonePool):
         self.assertEqual([dict(self.mine_21, renewed_at=CLOCK)], self.stored_leases_of(OWNER))
 
 
-# MARK: - R15 · `--slot M` from another device slot moves the owner, the old lease removed only once M is granted (D14; check 5)
+# MARK: - R15 · `--slot M` by the holder of another device slot is granted beside it; a refusal costs nothing (D14, robolease-019 D5; check 5)
 
 class MovesToAnotherSlot(TwoPhonePool):
 
-    def test_moves_a_to_slot_21_and_frees_slot_20__for_acquire_slot_21(self):
-        """the owner ends holding 21 alone — keeping 20 too would hold a phone it no longer uses (D14 "an owner holding another device slot moves to M"; check 5 "granted 21, 20 free")"""
+    def test_grants_slot_21_and_a_keeps_slot_20__for_acquire_slot_21(self):
+        """the owner ends holding 20 and 21 — a slot request never removes another lease (robolease-019 D5, A1 (a), row 22)"""
         self.given_store(self.mine_20)
 
         result = self.acquire(OWNER, "--slot", "21", "--cwd", CWD)
@@ -119,7 +119,8 @@ class MovesToAnotherSlot(TwoPhonePool):
         self.assertEqual(0, result.returncode, result.stderr)
         self.assertEqual((21, SECOND_PHONE_UDID), (self.printed_lease(result)["slot"],
                                                    self.printed_lease(result)["device_id"]))
-        self.assertEqual([21], [entry["slot"] for entry in self.stored_leases()])
+        self.assertEqual([20, 21], [entry["slot"] for entry in self.stored_leases_of(OWNER)])
+        self.assertEqual(self.mine_20, self.stored_leases_of(OWNER)[0])
 
     def test_exits_3_and_a_keeps_slot_20__for_acquire_slot_21_held_by_b(self):
         """a refused move costs nothing: the owner keeps 20 (D14 "the old lease removed only once M is granted"; check 5 "Slot 21 held by `b`: exit 3 and `a` keeps 20")"""

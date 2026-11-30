@@ -77,12 +77,12 @@ def _has_its_kinds_runtime(lease):
 
 
 def _is_of_a_kind(ticket):
-    """A ticket waits for a kind this store knows: a device ticket's runtime is null and only it may
-    name a slot; one stored with no kind waits for simulators."""
+    """A ticket waits for a kind this store knows: a device ticket's runtime is null, a simulator
+    ticket's is text; one stored with no kind waits for simulators."""
     kind = broker.ticket_kind(ticket, ios_simulator.KIND)
     if kind == ios_device.KIND:
         return ticket["runtime"] is None
-    return kind == ios_simulator.KIND and ticket["runtime"] is not None and "slot" not in ticket
+    return kind == ios_simulator.KIND and ticket["runtime"] is not None
 
 
 def _has_repeat(values):

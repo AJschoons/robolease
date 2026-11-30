@@ -6,11 +6,12 @@ not hold. `/clear` and the interactive `/resume` keep the session's device, boot
 session id that follows. It is three hooks and a skill:
 
 - **Session start** runs `robolease acquire` for the session. On a grant, the session is told the
-  device's id and how to aim `simctl` and `xcodebuild` at it. When no pool device is free, the
-  session is told to use no simulator, and the person sees one message saying so. When `acquire`
-  fails, the person sees one message and the session gets no device. When `acquire` grants a
-  lease the hook cannot read, the lease is held until session end, the session is not told its
-  device, and the person sees one message.
+  device's id and how to aim `simctl` and `xcodebuild` at it. It never gets a slot the pool spec
+  marks `"on_request": true`; only `--slot N` on `acquire` or `run` leases one. When no pool device
+  is free, the session is told to use no simulator, and the person sees one message saying so.
+  When `acquire` fails, the person sees one message and the session gets no device. When
+  `acquire` grants a lease the hook cannot read, the lease is held until session end, the session
+  is not told its device, and the person sees one message.
 - **Session end** starts `robolease release` for the session, waits for it at most one second,
   and lets it finish on its own after that. Each device it gives back is shut down. On `/clear`
   or `/resume`, in a folder where session start would lease, it keeps each lease that records a

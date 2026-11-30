@@ -271,6 +271,37 @@ def device_ticket(name, owner, slot=None, devices=1, queued_at=CLOCK, polled_at=
     return entry
 
 
+def on_request_row(slot, name, runtime=RUNTIME, on_request=True):
+    """One `ios-simulator` spec row carrying `on_request` as given, which may be any JSON value."""
+    entry = row(slot, name, runtime=runtime)
+    entry["on_request"] = on_request
+    return entry
+
+
+def slot_ticket(name, owner, slot, runtime=RUNTIME, queued_at=CLOCK, polled_at=CLOCK):
+    """One stored ticket of a simulator slot request: the base's keys with `kind` `ios-simulator`,
+    `slot`, and `runtime` the slot's row's runtime text."""
+    entry = ticket(name, owner, runtime=runtime, queued_at=queued_at, polled_at=polled_at)
+    entry.update(kind=KIND, slot=slot)
+    return entry
+
+
+class OnRequestPool:
+    """A mixin for a `LeaseTestCase`: slots 1 and 2 ordinary, `Example Sim 1` and `Example Sim 2`;
+    slots 12 and 13 on request, `Example Sim 12` and `Example Sim 13`; all on iOS 27.2, listed and
+    shut down, each `device_id(slot)`."""
+
+    POOL_ROWS = (row(1, "Example Sim 1"), row(2, "Example Sim 2"),
+                 on_request_row(12, "Example Sim 12"), on_request_row(13, "Example Sim 13"))
+
+    def given_on_request_pool(self, *extra_rows, booted=()):
+        """The four rows and their devices, plus `extra_rows` in the spec; a slot in `booted` is
+        listed booted."""
+        self.given_spec(list(self.POOL_ROWS) + list(extra_rows))
+        self.given_devices(*(sim(entry["name"], entry["slot"], state="Booted" if entry["slot"] in booted else "Shutdown")
+                             for entry in self.POOL_ROWS))
+
+
 def reservation(slot, note=None, reserved_at=CLOCK):
     """One stored reservation in 006-reserve's D2 shape: the maintainer's claim on slot `slot`,
     with `note` (None when there is none) and `reserved_at` in whole seconds."""

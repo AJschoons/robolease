@@ -35,6 +35,8 @@ change has run under them.
 Every `robolease-013-ios-device-lease` row of §5 verified on 2026-11-30 on a branch based at
 8e3fa4f. §7's sentence on pre-authorized test-device actions was exercised once, by a reboot, on
 that branch.
+Every `robolease-019-on-request-slots` row of §5 verified on 2026-11-30 on a branch based at
+69dd1eb.
 
 ## 1 · Identity
 
@@ -208,6 +210,13 @@ adds its row:
 | The guard: its base paths for `devicectl` | `/usr/bin/python3 -m unittest tests.test_guard_devicectl_unchanged` | `robolease-013-ios-device-lease` |
 | The instructions carry the device facts | `/usr/bin/python3 -m unittest tests.test_device_instructions` | `robolease-013-ios-device-lease` |
 | Held-out examples for the device guard and instructions | `/usr/bin/python3 -m unittest tests.test_device_held_out` | `robolease-013-ios-device-lease` |
+| A row's `on_request` | `/usr/bin/python3 -m unittest tests.test_on_request_row` | `robolease-019-on-request-slots` |
+| A bare request never gets an on-request slot | `/usr/bin/python3 -m unittest tests.test_on_request_bare` | `robolease-019-on-request-slots` |
+| `acquire --slot` on any slot | `/usr/bin/python3 -m unittest tests.test_slot_request` | `robolease-019-on-request-slots` |
+| A slot request beside the owner's other leases | `/usr/bin/python3 -m unittest tests.test_slot_owner_again` | `robolease-019-on-request-slots` |
+| Waiting for a slot, and what a slot ticket holds back | `/usr/bin/python3 -m unittest tests.test_slot_queue` | `robolease-019-on-request-slots` |
+| `run --slot`, `status` and the guard beside on-request slots | `/usr/bin/python3 -m unittest tests.test_on_request_run_status` | `robolease-019-on-request-slots` |
+| The maintainer's verbs on an on-request slot | `/usr/bin/python3 -m unittest tests.test_on_request_admin` | `robolease-019-on-request-slots` |
 | Personal-details check, whole tree | `/usr/bin/python3 tools/check_personal_details.py`; the runner also runs it with `--commits main..HEAD` | `robolease-000-bootstrap` |
 
 - **Verdict lines**: `Ran N tests in …` then `OK`, or `FAILED (failures=F, errors=E)`; exit code

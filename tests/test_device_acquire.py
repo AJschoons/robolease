@@ -135,7 +135,6 @@ class KindAndSlotUsage(PhoneAndSimPool):
             ("--kind", "tv"),
             ("--slot", "0"),
             ("--slot", "x"),
-            ("--slot", "1"),
             ("--slot", "99"),
             ("--kind", "ios-simulator", "--slot", "20"),
             ("--slot", "20", "--runtime", "iOS 27.2"),
