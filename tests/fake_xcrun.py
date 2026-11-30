@@ -5,8 +5,16 @@ Run as `xcrun`, it answers `simctl list -j`, `simctl shutdown <id>`, `simctl cre
 type identifier> <runtime identifier>` (prints a new fixture id and adds a shut-down, available
 device to its listing), `simctl delete <id>` (removes that one device from its listing) and
 `simctl runtime list -j` from files in the directory `FAKE_XCRUN_DIR` names, and appends every
-call it receives to `calls.jsonl` there. Any other call, `simctl erase` included, is refused with
-exit 1. An operation's exit code is `<operation>.exits` (a JSON list, one code per call, the last
+call it receives to `calls.jsonl` there. It also answers `devicectl list devices … --json-output
+<path> …` (operation `devicectl-list`): it prints a table naming each listed device, as `devicectl`
+does, and writes the device listing a test set (`set_device_listing`, from `device_listing`), or
+the text it set instead (`set_device_listing_text`), to `<path>`, whatever its exit code; and
+`devicectl device info lockState --device <id> …` (operation `devicectl-lockstate`), which writes a
+small document to `--json-output <path>` when one is given. A device the test marked with
+`wake_on_lock_state` is listed `connected` by every listing after a `lockState` call naming its
+UDID, in any letter case, has been recorded, however that call then ends (the wake call, D7). Any
+other call, `simctl erase` included, is refused with exit 1. `<operation>.stderr` is written to standard error by any
+operation. An operation's exit code is `<operation>.exits` (a JSON list, one code per call, the last
 repeated) when that file exists, else `<operation>.exit`, else 0; a `create` or `delete` that exits
 non-zero changes nothing, and one naming a device type, runtime or device the listing lacks, or a
 runtime it marks unavailable, exits 1 as `simctl` does. `<operation>.block` holds any operation;
@@ -30,6 +38,19 @@ BLOCK_POLL_SECONDS = 0.02
 RUNTIME_PREFIX = "com.apple.CoreSimulator.SimRuntime."
 DEVICE_TYPE_PREFIX = "com.apple.CoreSimulator.SimDeviceType."
 
+# `devicectl` (robolease-013 D4, D7): the two operations, the file holding the device listing, and
+# the version of the JSON it writes. Entries carry `identifier` and `properties` only.
+DEVICE_LIST = "devicectl-list"
+LOCK_STATE = "devicectl-lockstate"
+DEVICE_LISTING = "device-listing.json"
+DEVICE_LISTING_TEXT = "device-listing.txt"
+JSON_OUTPUT = "--json-output"
+DEVICECTL_JSON_VERSION = 5
+# The UDIDs `wake_on_lock_state` names, as a JSON list, and the option a `lockState` call names its
+# device with (robolease-013 D7).
+WAKES = "wakes.json"
+DEVICE_OPTION = "--device"
+
 
 def operation_of(argv):
     """`list`, `shutdown`, `create`, `delete`, `runtime-list`, or None for anything else. A
@@ -42,7 +63,19 @@ def operation_of(argv):
         return argv[1]
     if argv[:3] == ["simctl", "runtime", "list"] and "-j" in argv[3:]:
         return "runtime-list"
+    if argv[:3] == ["devicectl", "list", "devices"] and JSON_OUTPUT in argv[3:]:
+        return DEVICE_LIST
+    if argv[:4] == ["devicectl", "device", "info", "lockState"] and "--device" in argv[4:]:
+        return LOCK_STATE
     return None
+
+
+def json_output_of(argv):
+    """The path after `--json-output` in `argv`, or None when there is none."""
+    if JSON_OUTPUT not in argv:
+        return None
+    index = argv.index(JSON_OUTPUT) + 1
+    return argv[index] if index < len(argv) else None
 
 
 def answer(control, argv):
@@ -60,6 +93,13 @@ def answer(control, argv):
     if delay.exists():
         time.sleep(float(delay.read_text(encoding="utf-8")))
     code = exit_code(control, operation)
+    error_text = control / ("%s.stderr" % operation)
+    if error_text.exists():
+        sys.stderr.write(error_text.read_text(encoding="utf-8"))
+    if operation == DEVICE_LIST:
+        return list_devices(control, argv, code)
+    if operation == LOCK_STATE:
+        return lock_state(argv, code)
     silent = (control / ("%s.silent" % operation)).exists()
     if operation == "list" and code == 0 and not silent:
         sys.stdout.write((control / LISTING).read_text(encoding="utf-8"))
@@ -70,6 +110,83 @@ def answer(control, argv):
         return create(control, argv[2:])
     if operation == "delete" and code == 0:
         return delete(control, argv[2:])
+    return code
+
+
+def list_devices(control, argv, code):
+    """Prints a table naming each listed device, then writes the listing's text to the
+    `--json-output` path. It writes it whatever `code` is, so only a caller that reads the exit
+    status knows the call failed."""
+    replaced = control / DEVICE_LISTING_TEXT
+    if replaced.exists():
+        text = replaced.read_text(encoding="utf-8")
+    else:
+        text = woken_listing(control, (control / DEVICE_LISTING).read_text(encoding="utf-8"))
+    sys.stdout.write(device_table(text))
+    path = json_output_of(argv)
+    if path is None:
+        sys.stderr.write("fake xcrun: --json-output takes a path\n")
+        return 1
+    with open(path, "w", encoding="utf-8") as output:
+        output.write(text)
+    return code
+
+
+def device_table(text):
+    """What `devicectl list devices` prints for a person: each device's name, host name, identifier,
+    state and model, one line each."""
+    try:
+        document = json.loads(text)
+        entries = document["result"]["devices"]
+    except (ValueError, KeyError, TypeError):
+        return "Devices:\n"
+    lines = ["Name   Hostname   Identifier   State   Model"]
+    for entry in entries:
+        properties = entry.get("properties", {}) if isinstance(entry, dict) else {}
+        connection = properties.get("connection", {})
+        hosts = connection.get("potentialHostnames") or [""]
+        lines.append("   ".join(str(part) for part in (
+            properties.get("state", {}).get("name"), hosts[0], entry.get("identifier"),
+            connection.get("state"), properties.get("hardware", {}).get("marketingName"))))
+    return "\n".join(lines) + "\n"
+
+
+def device_option_of(argv):
+    """The value after `--device` in `argv`, or None when there is none."""
+    if DEVICE_OPTION not in argv:
+        return None
+    index = argv.index(DEVICE_OPTION) + 1
+    return argv[index] if index < len(argv) else None
+
+
+def woken_listing(control, text):
+    """`text`, the listing document, with every device that `wake_on_lock_state` marked and a
+    recorded `lockState` call named turned `connected`. Unchanged when none is both."""
+    wakes_path = control / WAKES
+    if not wakes_path.exists():
+        return text
+    marked = {udid.lower() for udid in json.loads(wakes_path.read_text(encoding="utf-8"))}
+    with open(str(control / CALLS), encoding="utf-8") as calls:
+        recorded = [json.loads(line)["argv"] for line in calls]
+    named = {(device_option_of(argv) or "").lower() for argv in recorded if operation_of(argv) == LOCK_STATE}
+    woken = marked.intersection(named)
+    if not woken:
+        return text
+    document = json.loads(text)
+    for entry in document["result"]["devices"]:
+        properties = entry["properties"]
+        if properties["hardware"]["udid"].lower() in woken:
+            properties["connection"]["state"] = "connected"
+    return json.dumps(document)
+
+
+def lock_state(argv, code):
+    """Writes a lock-state document to the `--json-output` path when one is given."""
+    path = json_output_of(argv)
+    if path is not None:
+        with open(path, "w", encoding="utf-8") as output:
+            output.write(json.dumps({"info": {"jsonVersion": DEVICECTL_JSON_VERSION, "outcome": "success"},
+                                     "result": {"passcodeRequired": False, "unlockedSinceBoot": True}}))
     return code
 
 
@@ -240,6 +357,54 @@ def runtime_image(image_id, runtime_identifier, version):
             "kind": "Disk Image", "state": "Ready", "deletable": True}
 
 
+def identifier_for(udid):
+    """A CoreDevice identifier for the device with `udid`: a fixture UUID whose last group is the
+    UDID's last twelve characters, so two devices never share one."""
+    return "00000000-0000-0000-0000-%s" % udid.replace("-", "")[-12:].rjust(12, "0")
+
+
+def physical_device(udid, name="Example Device Name", marketing_name="Example iPhone",
+                    host_names=("Example-Device-Name.coredevice.local", "Example-Device-Name.local"),
+                    pairing_state="paired", developer_mode=True, connection_state="connected",
+                    transport_type="wired", identifier=None):
+    """One physical iPhone for `device_listing`, in the shape `devicectl list devices
+    --omit-deprecated-fields-in-json` writes: `properties.hardware.reality` `physical`, its UDID,
+    pairing state, Developer Mode (`{"enabled": …}` when on, `{"disabled": {}}` when off), connection
+    state and transport (no `transportType` key when None), and the device's own name, model and
+    host names, which a declared row never carries."""
+    connection = {"pairingState": pairing_state, "state": connection_state,
+                  "potentialHostnames": list(host_names), "localHostnames": list(host_names)}
+    if transport_type is not None:
+        connection["transportType"] = transport_type
+    return {
+        "identifier": identifier_for(udid) if identifier is None else identifier,
+        "properties": {
+            "connection": connection,
+            "hardware": {"udid": udid, "reality": "physical", "marketingName": marketing_name,
+                         "deviceType": "iPhone", "platform": "iOS", "productType": "iPhone99,1"},
+            "state": {"name": name, "bootState": "booted",
+                      "developerModeStatus": {"enabled": {"mode": 1}} if developer_mode else {"disabled": {}}},
+        },
+    }
+
+
+def simulated_device(udid, name="Example Simulator", identifier=None):
+    """One simulator as `devicectl list devices` lists it: `reality` `simulated`, paired and
+    connected, Developer Mode on."""
+    entry = physical_device(udid, name=name, marketing_name="Example Simulated iPhone",
+                            host_names=(), transport_type="sameMachine", identifier=identifier)
+    entry["properties"]["hardware"]["reality"] = "simulated"
+    return entry
+
+
+def device_listing(*entries, json_version=DEVICECTL_JSON_VERSION):
+    """The document `devicectl list devices --json-output` writes, listing `entries` under
+    `result.devices`, with `info.jsonVersion` `json_version`."""
+    return {"info": {"arguments": ["devicectl", "list", "devices"], "commandType": "devicectl.list.devices",
+                     "environment": {}, "jsonVersion": json_version, "outcome": "success", "version": "000.0"},
+            "result": {"devices": list(entries)}}
+
+
 def ids_in(document, name):
     """The ids of every device named `name` in a `simctl list -j` document, in listing order."""
     return [entry["udid"] for entries in document["devices"].values() for entry in entries
@@ -259,6 +424,7 @@ class FakeXcrun:
                            encoding="utf-8")
         wrapper.chmod(0o755)
         self.set_devices([])
+        self.set_device_listing(device_listing())
 
     def env_for(self, env):
         """A copy of `env` that reaches this fake as `xcrun`. `/usr/bin`, where the real one
@@ -279,6 +445,27 @@ class FakeXcrun:
     def ids_named(self, name):
         """The ids of every device named `name` in the fake's listing now."""
         return ids_in(self.listing(), name)
+
+    def set_device_listing(self, document):
+        """What `devicectl list devices` writes to its `--json-output` path: `device_listing()`, no
+        device, until a test sets another."""
+        (self.control / DEVICE_LISTING).write_text(json.dumps(document), encoding="utf-8")
+        text = self.control / DEVICE_LISTING_TEXT
+        if text.exists():
+            text.unlink()
+
+    def wake_on_lock_state(self, *udids):
+        """Each device in `udids` is listed `connected` by every listing after a `lockState` call
+        naming it has been recorded, however that call then ends (D7's wake call)."""
+        (self.control / WAKES).write_text(json.dumps(list(udids)), encoding="utf-8")
+
+    def set_device_listing_text(self, text):
+        """`devicectl list devices` writes exactly `text`, JSON or not, in place of the listing."""
+        (self.control / DEVICE_LISTING_TEXT).write_text(text, encoding="utf-8")
+
+    def set_stderr(self, operation, text):
+        """Every call to `operation` writes `text` to standard error."""
+        (self.control / ("%s.stderr" % operation)).write_text(text, encoding="utf-8")
 
     def set_runtime_list(self, document):
         """What `simctl runtime list -j` prints: an object keyed by image id. `{}` when unset."""
@@ -336,6 +523,10 @@ class FakeXcrun:
 
     def calls_of(self, operation):
         return [call for call in self.calls() if operation_of(call["argv"]) == operation]
+
+    def devicectl_calls(self):
+        """Every `devicectl` call so far, whatever its arguments, oldest first."""
+        return [call for call in self.calls() if call["argv"][:1] == ["devicectl"]]
 
 
 if __name__ == "__main__":

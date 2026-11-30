@@ -18,10 +18,11 @@ CONTINUATION = "   "
 USAGE_EXIT = 2
 
 ROBOLEASE_OPTIONS = {
-    "acquire": ("--spec", "--listing", "--owner", "--runtime", "--wait", "--cwd", "--owner-pid", "--ttl", "--inherit"),
+    "acquire": ("--spec", "--listing", "--owner", "--runtime", "--wait", "--cwd", "--owner-pid", "--ttl", "--inherit",
+                "--kind", "--slot"),
     "status": ("--spec", "--listing", "--json"),
     "release": ("--spec", "--listing", "--owner", "--slot", "--no-shutdown", "--keep-pid-evidence"),
-    "run": ("--spec", "--listing", "--devices", "--runtime", "--wait", "--ttl", "--no-shutdown"),
+    "run": ("--spec", "--listing", "--devices", "--runtime", "--wait", "--ttl", "--no-shutdown", "--kind", "--slot"),
     "rules": (),
 }
 ADMIN_OPTIONS = {
@@ -129,11 +130,11 @@ class VerbHelpCase(LeaseTestCase):
 class EachVerbAnswersHelp(VerbHelpCase):
 
     def test_prints_the_usage_and_one_line_per_option__for_robolease_acquire_help(self):
-        """row 11: `acquire --help` names its nine options and `--help` in its usage, each on a line of its own after it (D5, D7)"""
+        """row 11: `acquire --help` names its eleven options, `--kind` and `--slot` included, and `--help` in its usage, each on a line of its own after it (D5, D7; robolease-013 "All units": "`acquire --help` and `run --help` list the two new flags")"""
         self.assertHelp(self.robolease("acquire", HELP), "robolease", "acquire", ROBOLEASE_OPTIONS["acquire"])
 
     def test_prints_the_usage_and_one_line_per_option__for_each_other_robolease_verbs_help(self):
-        """row 12: `status`, `release`, `run` and `rules` the same, each with its own options (D5, D7)"""
+        """row 12: `status`, `release`, `run` and `rules` the same, each with its own options, `run`'s `--kind` and `--slot` included (D5, D7; robolease-013 "All units")"""
         for verb in ("status", "release", "run", "rules"):
             self.assertHelp(self.robolease(verb, HELP), "robolease", verb, ROBOLEASE_OPTIONS[verb])
 

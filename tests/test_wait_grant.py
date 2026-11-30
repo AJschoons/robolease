@@ -46,15 +46,17 @@ class TwoHeldSlots(LeaseTestCase):
 class TicketWhileWaiting(OneHeldSlot):
 
     def test_holds_a_ticket_for_one_device_on_the_default_runtime__while_a_bare_acquire_wait_10_waits(self):
-        """the ticket is the queue's record of the waiter: its owner, 1 device, the wanted runtime, stamped now (D17 Formats; U2 "the store holds its ticket with `devices` 1 and the wanted runtime")"""
+        """the ticket is the queue's record of the waiter: its owner, 1 device, the wanted runtime, its kind, stamped now (D17 Formats; U2 "the store holds its ticket with `devices` 1 and the wanted runtime"; robolease-013 D12 "A stored ticket gains `kind`", and `slot` only when the request named one)"""
         before = now()
 
         waiter = self.start_acquire(OWNER, "--wait", "10")
 
         held = self.wait_until_queued(waiter, OWNER)
         after = now()
-        self.assertEqual(TICKET_KEYS, set(held))
-        self.assertEqual((1, OWNER, 1, "iOS 27.2"), (held["schema"], held["owner"], held["devices"], held["runtime"]))
+        self.assertEqual(TICKET_KEYS | {"kind"}, set(held) - {"slot"})
+        self.assertEqual((1, OWNER, 1, "iOS 27.2", "ios-simulator", None),
+                         (held["schema"], held["owner"], held["devices"], held["runtime"], held["kind"],
+                          held.get("slot")))
         self.assertRegex(held["ticket"], TICKET_FORM)
         self.assertIsNow(held["queued_at"], before, after)
         self.assertIsNow(held["polled_at"], before, after)

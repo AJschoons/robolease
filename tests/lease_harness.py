@@ -18,7 +18,9 @@ import unittest
 from pathlib import Path
 
 from tests.fake_ps import FakePs
-from tests.fake_xcrun import FakeXcrun, device, operation_of, simctl_listing
+from tests.fake_xcrun import (
+    DEVICE_LIST, LOCK_STATE, FakeXcrun, device, device_listing, device_option_of, operation_of, simctl_listing,
+)
 from tests.support import CLEARED, scratch_env
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -55,6 +57,20 @@ LAUNCHER = ROOT / "tests" / "run_launcher.py"
 RUN_STEP_TIMEOUT = 30
 POLL_SECONDS = 0.02
 DEVICE_VARIABLES = ("ROBOLEASE_DEVICE_IDS", "ROBOLEASE_DEVICE_ID", "ROBOLEASE_SLOTS")
+
+# A physical iPhone or iPad (robolease-013): the kind, slot 20's row as "Formats" declares it, and
+# fixture UDIDs, 8-16 hex with each group one repeated digit, which the personal-details check
+# passes. `DEVICE_LIST_LIMIT_SEAM` is the device listing's limit in seconds (D4's 5 when unset), an
+# undocumented seam like `LIST_LIMIT_SEAM`.
+DEVICE_KIND = "ios-device"
+PHONE_SLOT = 20
+PHONE_NAME = "Example Phone"
+PHONE_UDID = "00000000-1111111111111111"
+SECOND_PHONE_UDID = "22222222-3333333333333333"
+DEVICE_LIST_LIMIT_SEAM = "_ROBOLEASE_DEVICE_LIST_TIMEOUT"
+# A second declared device, for a request that sees two: slot 21, its label, `SECOND_PHONE_UDID`.
+SECOND_PHONE_SLOT = 21
+SECOND_PHONE_NAME = "Example Phone 2"
 
 # `--wait`: the seam for the seconds between a waiter's tries (1 when unset), the interval the
 # waiting suites use instead, and a ticket's shape as the store holds it (D17, Formats).
@@ -199,6 +215,40 @@ def lease(slot, name, n, owner=OTHER_OWNER, runtime=RUNTIME, cwd="/Users/you/wor
     }
 
 
+def device_row(slot=PHONE_SLOT, name=PHONE_NAME, udid=PHONE_UDID, **extra):
+    """One `ios-device` spec row (robolease-013 D2): slot, kind, name and udid, with no `udid` key
+    when `udid` is ABSENT, and any `extra` keys added as given."""
+    entry = {"slot": slot, "kind": DEVICE_KIND, "name": name}
+    if udid is not ABSENT:
+        entry["udid"] = udid
+    entry.update(extra)
+    return entry
+
+
+def device_lease(slot=PHONE_SLOT, name=PHONE_NAME, udid=PHONE_UDID, owner=OTHER_OWNER, cwd="/Users/you/work/app",
+                 evidence=None, acquired_at=None, renewed_at=None, state="held", releasing_at=None,
+                 runtime=None, clock=None):
+    """One stored `ios-device` lease in "Formats"' shape (D9): `device_id` the UDID, `runtime` null.
+    Defaults keep it alive as `lease`'s do: a time limit of 43,200 seconds renewed a minute before
+    `clock`, the real clock when None."""
+    recent = (now() if clock is None else clock) - 60
+    return {
+        "schema": 1,
+        "slot": slot,
+        "kind": DEVICE_KIND,
+        "device_id": udid,
+        "name": name,
+        "runtime": runtime,
+        "owner": owner,
+        "evidence": dict(DEFAULT_TIME_LIMIT) if evidence is None else evidence,
+        "cwd": cwd,
+        "acquired_at": recent if acquired_at is None else acquired_at,
+        "renewed_at": recent if renewed_at is None else renewed_at,
+        "state": state,
+        "releasing_at": releasing_at,
+    }
+
+
 def run_owner(pid):
     """The owner a run's leases carry: `run-<the wrapper's pid>` (D7)."""
     return "run-%d" % pid
@@ -211,6 +261,16 @@ def ticket(name, owner, devices=1, runtime=RUNTIME, queued_at=CLOCK, polled_at=C
             "queued_at": queued_at, "polled_at": polled_at}
 
 
+def device_ticket(name, owner, slot=None, devices=1, queued_at=CLOCK, polled_at=CLOCK):
+    """One stored ticket of kind `ios-device` (robolease-013 D12, Formats): the base's keys with
+    `kind` `ios-device` and `runtime` null, and `slot` only when the request named one."""
+    entry = {"schema": 1, "ticket": name, "owner": owner, "devices": devices, "runtime": None,
+             "queued_at": queued_at, "polled_at": polled_at, "kind": DEVICE_KIND}
+    if slot is not None:
+        entry["slot"] = slot
+    return entry
+
+
 def reservation(slot, note=None, reserved_at=CLOCK):
     """One stored reservation in 006-reserve's D2 shape: the maintainer's claim on slot `slot`,
     with `note` (None when there is none) and `reserved_at` in whole seconds."""
@@ -218,9 +278,11 @@ def reservation(slot, note=None, reserved_at=CLOCK):
 
 
 def waiting_entry(entry):
-    """What `status --json` lists under `waiting` for a stored ticket (D20)."""
+    """What `status --json` lists under `waiting` for a stored ticket (D20), with the `kind` and
+    `slot` every entry carries (D12, D13): a ticket stored without `kind` is
+    `ios-simulator`, and one that names no slot has `slot` null."""
     return {"owner": entry["owner"], "devices": entry["devices"], "runtime": entry["runtime"],
-            "queued_at": entry["queued_at"]}
+            "queued_at": entry["queued_at"], "kind": entry.get("kind", KIND), "slot": entry.get("slot")}
 
 
 class Probe:
@@ -402,6 +464,16 @@ class LeaseTestCase(unittest.TestCase):
     def given_list_limit(self, seconds):
         """A `simctl list` still running after `seconds`, not 60, is given up (the list-limit seam)."""
         self.seams[LIST_LIMIT_SEAM] = str(seconds)
+
+    def given_device_listing(self, *entries, json_version=5):
+        """`devicectl list devices` lists `entries` (`fake_xcrun.physical_device`,
+        `simulated_device`) under a listing whose `info.jsonVersion` is `json_version`."""
+        self.fake.set_device_listing(device_listing(*entries, json_version=json_version))
+
+    def given_device_list_limit(self, seconds):
+        """A `devicectl list devices` still running after `seconds`, not 5, is given up (the
+        device-list-limit seam)."""
+        self.seams[DEVICE_LIST_LIMIT_SEAM] = str(seconds)
 
     def given_bytes(self, path, data):
         """`path` holds exactly `data`, its parent directories made. Returns the path."""
@@ -933,6 +1005,28 @@ class LeaseTestCase(unittest.TestCase):
         The fake refuses each one, but records it."""
         return [call["argv"][1:] for call in self.fake.calls()
                 if call["argv"][:3] == ["simctl", "runtime", "delete"]]
+
+    def devicectl_calls(self):
+        """The arguments after `xcrun` of every `devicectl` call the fake received, oldest first."""
+        return [call["argv"] for call in self.fake.devicectl_calls()]
+
+    def device_list_calls(self):
+        """The arguments after `xcrun` of every `devicectl list devices` call, oldest first."""
+        return [call["argv"] for call in self.fake.calls_of(DEVICE_LIST)]
+
+    def devicectl_operations(self):
+        """Every `devicectl` call as its operation, oldest first: `DEVICE_LIST` for a listing,
+        `LOCK_STATE` for a wake call, None for any other call."""
+        return [operation_of(argv) for argv in self.devicectl_calls()]
+
+    def wake_targets(self):
+        """The `--device` value of every `devicectl device info lockState` call, oldest first."""
+        return [device_option_of(call["argv"]) for call in self.fake.calls_of(LOCK_STATE)]
+
+    def given_wake_on_lock_state(self, *udids):
+        """A device in `udids` the listing shows not connected is listed `connected` once a wake call
+        naming it is made (`FakeXcrun.wake_on_lock_state`)."""
+        self.fake.wake_on_lock_state(*udids)
 
     def shutdowns(self):
         """The device ids of every `simctl shutdown` the fake received, oldest first."""

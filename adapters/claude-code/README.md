@@ -82,19 +82,26 @@ session's later shell commands get them:
 Before a shell command runs, the guard reads it and refuses it when it is aimed at a device the
 session does not hold. It refuses:
 
-- `xcrun simctl` naming no device the session holds, or naming `booted`, `all` or another device's
+- `xcrun simctl` naming no simulator the session holds, or naming `booted`, `all` or another device's
   id; and `simctl` `create`, `clone`, `delete`, `erase`, `rename`, `upgrade` and `runtime`, on any
   device. `simctl list` and `simctl help` run, unless they hold text it cannot read (below).
+- `xcrun devicectl device` with anything but `info` after it, unless it names one physical device
+  the session holds, once, as `--device <id>` or `--device=<id>`; and `devicectl` with any
+  subcommand but `list`, `help` and `device`, or with an option before the subcommand. In a
+  `devicectl device` command other than `info`, `-d` and any other single-dash word holding `d`, such
+  as `-qd`, are refused, an app argument after `process launch` included.
+  `devicectl list`, `devicectl help` and `devicectl device info` run whatever the session holds.
 - `xcodebuild` with a `-destination` that is not `id=` a held device, a `generic/` destination or
   the Mac; and `xcodebuild test` with no `-destination`. A plain `xcodebuild build` runs.
 - `killall` or `pkill` of a process named for the simulator, and `robolease-admin`.
 - Text it cannot read, such as `$(…)`, a here-document, `eval` or `bash -c`, when it names one of
   these tools.
 
-`$ROBOLEASE_DEVICE_ID` counts as a held device while the session holds one. Every command in a
+`$ROBOLEASE_DEVICE_ID` counts as a held simulator for `simctl` while the session holds one, and as
+a held device for `xcodebuild` while it holds any; it never counts for `devicectl`. Every command in a
 line joined by `&&`, `;` or `|` is judged, and one refusal refuses the line. `robolease` itself
 runs, `robolease run -- <command>` included, unless it holds text the guard cannot read. For the
-desktop app's simulator tool, a call whose `udid` is a held device runs, and a call naming any
+desktop app's simulator tool, a call whose `udid` is a held simulator runs, and a call naming any
 other `udid` or a `device` is refused.
 
 The refusal says why, and names the device the session holds, or the `acquire` line when it
@@ -121,6 +128,13 @@ documentation read, and is untested here.
 An agent that runs `robolease` or `simctl` itself from a sandboxed shell may need the setting
 `sandbox.network.allowMachLookup` to include `com.apple.CoreSimulator.*`. That setting is
 documented by Claude Code and untested here.
+
+`xcrun devicectl` was seen not to run in a sandboxed shell, on one Mac with Xcode 27.2: it timed
+out waiting for its device service. `xcodebuild` failed there too, in package resolution; a project
+with no package was not tried. `robolease status` then shows each physical device that is neither
+leased nor reserved as unavailable, `device service unreachable`, and a leased or reserved one keeps
+its state with that reason. A request for one exits 4. Which sandbox grants would let `devicectl`
+run is untested.
 
 ## Limits
 

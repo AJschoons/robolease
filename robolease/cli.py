@@ -9,7 +9,7 @@ import sys
 import time
 
 from robolease import _entry, broker, exits, files, listing, liveness, runner, spec, store
-from robolease.drivers import ios_simulator
+from robolease.drivers import ios_device, ios_simulator
 
 PROG = "robolease"
 VERB_WORDS = (
@@ -44,16 +44,35 @@ Using a device
 
 Giving a device back
   robolease release --owner <owner> gives back every lease the owner holds and shuts their
-  devices down.
+  simulators down.
+
+Physical devices
+  A pool may also hold physical iPhones and iPads. One is leased only when asked for:
+  robolease acquire --kind ios-device --owner <owner> leases a free one, and
+  robolease acquire --slot <N> --owner <owner> leases slot N; run takes the same two options.
+  A bare acquire, a bare run and a session's start never lease one.
+  Name a held physical device by its device_id: --device <id> for xcrun devicectl device, and
+  -destination id=<id> for xcodebuild.
+  The lease is what keeps two agents off one device: two test runs on one device do not queue,
+  and one of them fails.
+  Giving a physical device back leaves it as it is: what you installed or launched on it stays
+  until you remove it.
+  Never pair, unpair, rename or erase a physical device.
+
+  xcrun devicectl was seen not to run in a sandboxed shell, and neither did xcodebuild on a
+  project with a package dependency (on one Mac, with Xcode 27.2). There robolease reports the
+  device service unreachable.
 
 Looking
   robolease status shows every slot in the pool and who holds it.
 
 When acquire or run exits non-zero
-  Exit 3: no pool device can be leased for the request now. Use no simulator, and tell the
-  person.
-  Exit 4: this machine has no pool spec, or none of its devices is listed. Use no simulator,
-  and tell the person.
+  Exit 3: no pool device can be leased for the request now. For a physical device it lists
+  the slots it considered, with who holds each or why it is unavailable. Use no device you do
+  not hold, and tell the person.
+  Exit 4: this machine has no pool spec, or none of its devices is listed, or a request for a
+  physical device finds no physical device in the spec or could not reach the device service.
+  Use no device you do not hold, and tell the person.
 
 robolease-admin is the maintainer's command, not an agent's."""
 
@@ -66,6 +85,7 @@ CLOCK_SEAM = "_ROBOLEASE_NOW"
 AFTER_FETCH_CLOCK_SEAM = "_ROBOLEASE_NOW_AFTER_FETCH"
 SHUTDOWN_TIMEOUT_SEAM = "_ROBOLEASE_SHUTDOWN_TIMEOUT"
 LIST_TIMEOUT_SEAM = "_ROBOLEASE_LIST_TIMEOUT"
+DEVICE_LIST_TIMEOUT_SEAM = "_ROBOLEASE_DEVICE_LIST_TIMEOUT"
 RETRY_WAIT_SEAM = "_ROBOLEASE_LIST_RETRY_WAIT"
 WAIT_POLL_SEAM = "_ROBOLEASE_WAIT_POLL"
 WAIT_POLL_SECONDS = 1
@@ -78,9 +98,12 @@ RENEWALS_PER_TIME_LIMIT = 3
 DEVICE_IDS_VARIABLE = "ROBOLEASE_DEVICE_IDS"
 DEVICE_ID_VARIABLE = "ROBOLEASE_DEVICE_ID"
 SLOTS_VARIABLE = "ROBOLEASE_SLOTS"
+KINDS = (ios_simulator.KIND, ios_device.KIND)
+UNREACHABLE_MESSAGE = ("Cannot list devices: the device service (xcrun devicectl) did not answer. This command may "
+                       "be running in a sandbox, where devicectl cannot reach it.\n")
 
 
-Request = collections.namedtuple("Request", "owner devices spared_owner decide inherits")
+Request = collections.namedtuple("Request", "owner devices spared_owner decide inherits kind slot")
 Refused = collections.namedtuple("Refused", "status message is_exhausted")
 
 
@@ -175,6 +198,7 @@ def _parser(verb):
                                  "%d by default" % broker.DEFAULT_TIME_LIMIT_SECONDS)
         parser.add_argument("--inherit", action="store_true",
                             help="first take over the leases of other owners that record this --owner-pid")
+        add_kind_options(parser)
     elif verb == "release":
         parser.add_argument("--owner", help="whose leases to give back; else ROBOLEASE_OWNER")
         parser.add_argument("--slot", metavar="N", type=_whole_number(1, None), help="give back slot N's lease only")
@@ -191,10 +215,18 @@ def _parser(verb):
                             help="if this wrapper's start time cannot be read, its leases are reaped SECONDS after "
                                  "its last renewal; %d by default" % RUN_TIME_LIMIT_SECONDS)
         parser.add_argument("--no-shutdown", action="store_true", help="leave the devices running when the command ends")
+        add_kind_options(parser)
     else:
         parser.add_argument("--json", action="store_true", help="print the pool as one JSON object")
     return parser
 
+
+
+def add_kind_options(parser):
+    parser.add_argument("--kind", choices=KINDS,
+                        help="the kind of device to lease: %s, the default, or %s" % KINDS)
+    parser.add_argument("--slot", metavar="N", type=_whole_number(1, None),
+                        help="lease slot N, which must be an %s slot" % ios_device.KIND)
 
 
 def main(argv=None):
@@ -290,6 +322,20 @@ def devices_of(listed):
     return None if listed.document is None else ios_simulator.devices_in(listed.document)
 
 
+def hardware_rows(pool_spec):
+    return [row for row in pool_spec.rows if row.kind == ios_device.KIND]
+
+
+def slots_of(rows, devices, hardware):
+    """Every row's slot, in slot order: simulators from `devices`, and devices from `hardware`, the
+    device listing, which is None when it was not read or could not be."""
+    simulators = [row for row in rows if row.kind == ios_simulator.KIND]
+    slots = broker.resolve(simulators, devices) + broker.resolve_hardware(
+        [row for row in rows if row.kind == ios_device.KIND], hardware, ios_device.UNREACHABLE,
+        ios_device.NOT_CONNECTED)
+    return sorted(slots, key=lambda slot: slot.row.slot)
+
+
 def keep_if_new(listed, moment):
     """Replaces the cache with a listing this command fetched or was given. The caller holds the
     store's lock."""
@@ -301,23 +347,54 @@ def acquire(options):
     owner = owner_of(options)
     if options.inherit and options.owner_pid == 0:
         raise UsageError("--inherit needs --owner-pid with a pid other than 0")
+    kind = kind_of(options)
     cwd = os.getcwd() if options.cwd is None else os.path.abspath(options.cwd)
     evidence = evidence_of(options.owner_pid, options.ttl)
     signals = None if options.wait is None else runner.Signals()
 
     def decide(pool_spec, slots, leases, ahead, moment):
-        outcome = broker.acquire(pool_spec, slots, leases, owner, options.runtime, evidence, cwd, moment, ahead)
+        if kind == ios_device.KIND:
+            outcome = broker.acquire_hardware(slots, leases, owner, options.slot, evidence, cwd, moment, ahead)
+        else:
+            outcome = broker.acquire(kind, pool_spec.default_runtime, slots, leases, owner, options.runtime,
+                                     evidence, cwd, moment, ahead)
         if isinstance(outcome, broker.Granted) and signals is not None:
             # Granted: a signal from here on cannot take the lease back, so it is let go.
             signals.is_giving_back = True
         return outcome
     inherits = evidence if options.inherit else None
-    outcome = lease_for(options, signals, Request(owner, 1, owner, decide, inherits), Place())
+    outcome = lease_for(options, signals, Request(owner, 1, owner, decide, inherits, kind, options.slot), Place())
     if isinstance(outcome, Refused):
         sys.stderr.write(outcome.message)
         return outcome.status
     print(json.dumps(outcome.lease))
     return exits.OK
+
+
+def kind_of(options):
+    """The request's kind, from --kind, or --slot, which asks for one device slot. Refuses --slot
+    with --kind ios-simulator or --runtime, --runtime with --kind ios-device, and a --slot the spec
+    has no device row for."""
+    if options.slot is not None:
+        if options.kind == ios_simulator.KIND:
+            raise UsageError("--slot asks for an %s slot; it is not taken with --kind %s"
+                             % (ios_device.KIND, ios_simulator.KIND))
+        if options.runtime is not None:
+            raise UsageError("--slot is not taken with --runtime")
+        refuse_a_slot_that_is_no_device(options)
+        return ios_device.KIND
+    if options.kind == ios_device.KIND and options.runtime is not None:
+        raise UsageError("--runtime is not taken with --kind %s: a device has no runtime" % ios_device.KIND)
+    return options.kind or ios_simulator.KIND
+
+
+def refuse_a_slot_that_is_no_device(options):
+    path = spec_path(options.spec)
+    pool_spec = spec.load(path)
+    if pool_spec is None:
+        return
+    if not any(row.slot == options.slot for row in hardware_rows(pool_spec)):
+        raise UsageError("the spec at %s has no %s row with slot %d" % (path, ios_device.KIND, options.slot))
 
 
 def lease_for(options, signals, request, place):
@@ -374,25 +451,35 @@ def one_pass(options, signals, request, place):
     if place.listed is None or options.listing != listing.STANDARD_INPUT:
         place.listed = listing_of(options, True)
     listed = place.listed
-    slots = broker.resolve(pool_spec.rows, devices_of(listed))
-    if not broker.pool_is_known(slots):
+    is_hardware = request.kind == ios_device.KIND
+    if is_hardware:
+        if not hardware_rows(pool_spec):
+            return Refused(exits.NO_POOL, "The pool spec at %s has no %s row.\n" % (path, ios_device.KIND), False), []
+        slots = woken_slots(pool_spec, listed, signals, request)
+        if slots is None:
+            return Refused(exits.NO_POOL, UNREACHABLE_MESSAGE, False), []
+    else:
+        slots = slots_of(pool_spec.rows, devices_of(listed), None)
+    if not is_hardware and not broker.pool_is_known(broker.of_kind(slots, request.kind)):
         if listed.is_new:
             with held(signals), store.locked(state_dir()):
                 keep_if_new(listed, now())
         return Refused(exits.NO_POOL, "No pool device found in the listing (listing source: %s).\n"
                        % listing.NONE, False), []
     wanted = pool_spec.default_runtime if options.runtime is None else options.runtime
-    may_wait = options.wait is not None and broker.is_runtime(wanted)
+    may_wait = options.wait is not None and (is_hardware or broker.is_runtime(wanted))
     with held(signals), store.locked(state_dir()) as locked_store:
         moment = now()
         keep_if_new(listed, moment)
         reaped, dropped, abandoned = tidy(slots, locked_store, moment, request.spared_owner, True)
         if place.ticket is not None:
             rejoin(locked_store.waiters, place.ticket, moment)
-        ahead = broker.ahead_of(locked_store.waiters, None if place.ticket is None else place.ticket["ticket"])
+        ahead = [ticket for ticket in broker.ahead_of(locked_store.waiters,
+                                                      None if place.ticket is None else place.ticket["ticket"])
+                 if broker.ticket_kind(ticket, ios_simulator.KIND) == request.kind]
         inherited = [] if request.inherits is None else broker.inherit(locked_store.leases, request.owner,
                                                                        request.inherits)
-        slots_now = broker.with_reservations(slots, locked_store.reservations)
+        slots_now = broker.of_kind(broker.with_reservations(slots, locked_store.reservations), request.kind)
         outcome = request.decide(pool_spec, slots_now, locked_store.leases, ahead, moment)
         if isinstance(outcome, broker.Granted):
             place.granted = outcome.lease
@@ -401,7 +488,9 @@ def one_pass(options, signals, request, place):
                 place.ticket = None
         elif isinstance(outcome, broker.Exhausted) and may_wait and place.ticket is None:
             place.ticket = broker.new_ticket("%d-%s" % (os.getpid(), os.urandom(3).hex()), request.owner,
-                                             request.devices, wanted, moment)
+                                             request.devices, request.kind, None if is_hardware else wanted, moment)
+            if request.slot is not None:
+                place.ticket["slot"] = request.slot
             locked_store.waiters.append(dict(place.ticket))
         if isinstance(outcome, broker.Granted) or reaped or dropped or inherited or place.ticket is not None:
             locked_store.save()
@@ -409,6 +498,29 @@ def one_pass(options, signals, request, place):
             return outcome, abandoned
         return Refused(exits.NOTHING_LEASABLE, refusal_message(outcome, slots_now, locked_store.leases),
                        isinstance(outcome, broker.Exhausted)), abandoned
+
+
+def woken_slots(pool_spec, listed, signals, request):
+    """Every slot, the devices among them from the device listing, or None when it cannot be read.
+    A slot the request could be granted whose device is listed but not connected gets one wake
+    call, in slot order, and then the listing is read once more, and that one decides. A request
+    that renews a lease its owner holds could be granted no other slot, so it wakes none."""
+    def fetched_slots():
+        hardware = ios_device.fetch_listing(seconds_from(DEVICE_LIST_TIMEOUT_SEAM, ios_device.LIST_TIMEOUT_SECONDS))
+        return None if hardware is None else slots_of(pool_spec.rows, devices_of(listed), hardware)
+    slots = fetched_slots()
+    if slots is None:
+        return None
+    with held(signals), store.locked(state_dir()) as locked_store:
+        kind_slots = broker.of_kind(broker.with_reservations(slots, locked_store.reservations), request.kind)
+        is_renewal = bool(broker.renewable_leases(kind_slots, locked_store.leases, request.owner, request.slot))
+        sleeping = [] if is_renewal else broker.wake_candidates(kind_slots, locked_store.leases, request.slot,
+                                                                 ios_device.NOT_CONNECTED)
+    if not sleeping:
+        return slots
+    for slot in sleeping:
+        ios_device.wake(slot.listed_id, ios_device.WAKE_TIMEOUT_SECONDS)
+    return fetched_slots()
 
 
 def held(signals):
@@ -451,7 +563,10 @@ def leave_queue(signals, ticket):
 
 
 def exhausted_message(outcome, slots, leases):
-    lines = ["Too few free pool devices for runtime '%s'. Every slot:" % outcome.runtime]
+    if outcome.runtime is None:
+        lines = ["Too few free pool devices of kind %s. Every slot:" % ios_device.KIND]
+    else:
+        lines = ["Too few free pool devices for runtime '%s'. Every slot:" % outcome.runtime]
     lines.extend(slot_lines(slots, leases))
     if outcome.ahead:
         lines.append("%d queued request(s) ahead of this one wait for these devices; %s status lists them."
@@ -467,7 +582,12 @@ def slot_lines(slots, leases):
         if state == broker.LEASED:
             lease = broker.lease_of(slot, leases)
             state = "held by %s (%s)" % (lease["owner"], broker.folder_of(lease["cwd"]))
-        lines.append("  slot %d  %s  %s  %s" % (slot.row.slot, slot.row.name, slot.row.runtime, state))
+        if not broker.is_hardware(slot.row):
+            lines.append("  slot %d  %s  %s  %s" % (slot.row.slot, slot.row.name, slot.row.runtime, state))
+        elif slot.matches:
+            lines.append("  slot %d  %s  %s" % (slot.row.slot, slot.row.name, state))
+        else:
+            lines.append("  slot %d  %s  %s, %s" % (slot.row.slot, slot.row.name, state, slot.reason))
     return lines
 
 
@@ -495,7 +615,7 @@ def release(options):
         listed = supplied
     else:
         listed = fetched(cache, True)
-    slots = [] if pool_spec is None else broker.resolve(pool_spec.rows, devices_of(listed))
+    slots = [] if pool_spec is None else slots_of(pool_spec.rows, devices_of(listed), None)
     with store.locked(state_dir()) as locked_store:
         moment = after_fetch_now()
         marked = [] if options.no_shutdown else stamp_releasing(locked_store.leases, chosen, moment)
@@ -524,10 +644,10 @@ def stamp_releasing(leases, chosen, moment):
 
 
 def mark_given_back(leases, chosen, is_without_shutdown, moment):
-    """Removes `chosen` from `leases` when there is to be no shutdown, else marks them releasing.
-    The caller holds the store's lock."""
+    """Removes `chosen` from `leases` when there is to be no shutdown, and a device's lease always,
+    since nothing is done to a device; else marks them releasing. The caller holds the store's lock."""
     for lease in chosen:
-        if is_without_shutdown:
+        if is_without_shutdown or broker.is_hardware_lease(lease):
             leases.remove(lease)
         else:
             lease.update(state=broker.RELEASING, releasing_at=moment)
@@ -537,8 +657,9 @@ def shut_down_in_turn(chosen):
     """Shuts down each releasing lease's device in slot order, outside the lock. After each, under
     the lock, that lease is removed and the ones still to shut down are stamped releasing now, so
     a slow shutdown does not get a later one reaped as abandoned; a later one no longer stored is
-    not shut down, since its device may already be someone else's."""
-    pending = list(chosen)
+    not shut down, since its device may already be someone else's. A device's lease is passed over:
+    nothing is done to a device."""
+    pending = [lease for lease in chosen if not broker.is_hardware_lease(lease)]
     while pending:
         ios_simulator.shut_down(pending[0]["device_id"],
                                 seconds_from(SHUTDOWN_TIMEOUT_SEAM, ios_simulator.SHUTDOWN_TIMEOUT_SECONDS))
@@ -579,25 +700,32 @@ def parse_run_line(parser, args):
 def run_command(options):
     """Leases the devices, runs the command with them, and gives back every lease it was granted
     however the command ends. A signal before the command starts ends the run as 128 + N."""
+    if options.slot is not None and options.devices != 1:
+        raise UsageError("--slot leases one device; it is not taken with --devices %d" % options.devices)
+    kind = kind_of(options)
     signals = runner.Signals()
     try:
         if options.devices == 0:
             return runner.run(signals, options.command, environment_with(None), None, None, PROG)
-        return run_with_devices(signals, options)
+        return run_with_devices(signals, options, kind)
     except runner.Interrupted as interrupted:
         return runner.signalled_status(interrupted.number)
 
 
-def run_with_devices(signals, options):
+def run_with_devices(signals, options, kind):
     owner = RUN_OWNER_FORM % os.getpid()
     evidence = evidence_of(os.getpid(), options.ttl)
     place = Place()
 
     def decide(pool_spec, slots, leases, ahead, moment):
-        return broker.grant(pool_spec, slots, leases, owner, options.devices, options.runtime,
+        if kind == ios_device.KIND:
+            return broker.grant_hardware(slots, leases, owner, options.devices, options.slot, evidence, os.getcwd(),
+                                         moment, ahead)
+        return broker.grant(pool_spec.default_runtime, slots, leases, owner, options.devices, options.runtime,
                             evidence, os.getcwd(), moment, ahead)
     try:
-        outcome = lease_for(options, signals, Request(owner, options.devices, None, decide, None), place)
+        outcome = lease_for(options, signals, Request(owner, options.devices, None, decide, None, kind, options.slot),
+                            place)
         if isinstance(outcome, Refused):
             sys.stderr.write(outcome.message)
             return outcome.status
@@ -614,6 +742,9 @@ def refusal_message(outcome, slots, leases):
     if isinstance(outcome, broker.DefaultRuntimeAbsent):
         return ("No pool device runs the default runtime '%s'. Run %s to create one.\n"
                 % (outcome.runtime, CONVERGE_COMMAND))
+    if isinstance(outcome, broker.Unavailable):
+        chosen = [slot for slot in slots if slot.row.slot in outcome.slots]
+        return "\n".join(["Too few usable %s slots for this request:" % ios_device.KIND] + slot_lines(chosen, leases)) + "\n"
     if isinstance(outcome, broker.Unmeetable):
         header = "The pool has %d device(s) for runtime '%s'; more were asked for." % (outcome.leasable, outcome.runtime)
         return "\n".join([header] + slot_lines(slots, leases)) + "\n"
@@ -676,12 +807,16 @@ def status(options):
     pool_spec = spec.load(path)
     if pool_spec is None:
         if options.json:
-            print(json.dumps(broker.report([], [], listing.NONE, [], [])))
+            print(json.dumps(broker.report([], [], listing.NONE, [], [], ios_simulator.KIND)))
         else:
             print("No pool spec at %s." % path)
         return exits.NO_POOL
     listed = listing_of(options, False)
-    slots = broker.resolve(pool_spec.rows, devices_of(listed))
+    has_hardware = bool(hardware_rows(pool_spec))
+    hardware = None
+    if has_hardware:
+        hardware = ios_device.fetch_listing(seconds_from(DEVICE_LIST_TIMEOUT_SEAM, ios_device.LIST_TIMEOUT_SECONDS))
+    slots = slots_of(pool_spec.rows, devices_of(listed), hardware)
     with store.locked(state_dir()) as locked_store:
         moment = now()
         keep_if_new(listed, moment)
@@ -691,21 +826,21 @@ def status(options):
         leases = list(locked_store.leases)
         waiters = list(locked_store.waiters)
         slots_now = broker.with_reservations(slots, locked_store.reservations)
-    is_known = broker.pool_is_known(slots)
-    report = broker.report(slots_now, leases, listed.source if is_known else listing.NONE, reaped, waiters)
+    is_known = broker.pool_is_known(broker.of_kind(slots, ios_simulator.KIND))
+    report = broker.report(slots_now, leases, listed.source if is_known else listing.NONE, reaped, waiters,
+                           ios_simulator.KIND)
     print(json.dumps(report) if options.json else status_text(report))
-    return exits.OK if is_known else exits.NO_POOL
+    return exits.OK if is_known or has_hardware else exits.NO_POOL
 
 
 def status_text(report):
-    if report["source"] == listing.NONE:
+    has_hardware = any(entry["kind"] == ios_device.KIND for entry in report["slots"])
+    if report["source"] == listing.NONE and not has_hardware:
         return "No pool device found in the listing (listing source: %s)." % listing.NONE
     lines = [status_line(entry) for entry in report["slots"]]
     lines.extend("  reaped slot %d (%s): %s" % (entry["slot"], entry["owner"], entry["reason"])
                  for entry in report["reaped"])
-    lines.extend("  waiting: %s for %d device(s) on runtime '%s', queued at %d"
-                 % (entry["owner"], entry["devices"], entry["runtime"], entry["queued_at"])
-                 for entry in report["waiting"])
+    lines.extend(waiting_line(entry) for entry in report["waiting"])
     free = sum(1 for entry in report["slots"] if entry["state"] == broker.FREE)
     lines.append("")
     lines.append("%d of %d slots free" % (free, len(report["slots"])))
@@ -714,11 +849,37 @@ def status_text(report):
     return "\n".join(lines)
 
 
+def waiting_line(entry):
+    if entry["kind"] != ios_device.KIND:
+        return ("  waiting: %s for %d device(s) on runtime '%s', queued at %d"
+                % (entry["owner"], entry["devices"], entry["runtime"], entry["queued_at"]))
+    wanted = ("%d %s(s)" % (entry["devices"], entry["kind"]) if entry["slot"] is None
+              else "%s slot %d" % (entry["kind"], entry["slot"]))
+    return "  waiting: %s for %s, queued at %d" % (entry["owner"], wanted, entry["queued_at"])
+
+
 def status_line(entry):
+    if entry["kind"] == ios_device.KIND:
+        return hardware_status_line(entry)
     parts = ["slot %d" % entry["slot"], entry["name"], entry["model"], entry["runtime"], entry["state"]]
     if entry["device_id"] is not None:
         parts.append("booted" if entry["booted"] else "shut down")
         parts.append(entry["device_id"])
+    if entry["owner"] is not None:
+        parts.append("%s (%s)" % (entry["owner"], entry["folder"]))
+        parts.append(evidence_text(entry["evidence"]))
+    if entry["reserved_at"] is not None:
+        if entry["note"] is not None:
+            parts.append(entry["note"])
+        parts.append("reserved at %s" % time.strftime("%Y-%m-%d %H:%M", time.localtime(entry["reserved_at"])))
+    return "  ".join(parts)
+
+
+def hardware_status_line(entry):
+    parts = ["slot %d" % entry["slot"], entry["name"], entry["kind"], entry["state"]]
+    if entry["reason"] is not None:
+        parts.append(entry["reason"])
+    parts.append(entry["device_id"])
     if entry["owner"] is not None:
         parts.append("%s (%s)" % (entry["owner"], entry["folder"]))
         parts.append(evidence_text(entry["evidence"]))

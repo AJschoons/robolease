@@ -43,16 +43,19 @@ class WaitingJson(WaitingPool):
         self.assertEqual([], status.get("waiting"))
 
     def test_lists_owner_devices_runtime_and_queued_at_in_queue_order__for_three_tickets_stored_out_of_order(self):
-        """the queue's order, not the file's, is who goes next; each entry carries exactly the four facts (D20 "one entry per ticket in queue order with `owner`, `devices`, `runtime`, `queued_at`"; D18 "ordered by `queued_at`, then `ticket`") (assumed Q3)"""
+        """the queue's order, not the file's, is who goes next; each entry carries exactly the four facts, with `kind` and `slot` — `ios-simulator` and null for a ticket stored without them (D20 "one entry per ticket in queue order with `owner`, `devices`, `runtime`, `queued_at`"; D18 "ordered by `queued_at`, then `ticket`"; robolease-013 D12, D13) (assumed Q3)"""
         self.given_store(self.held, waiters=[GHI_WAITER, RUN_WAITER, ABC_WAITER])
 
         result, status = self.status_json()
 
         self.assertEqual(0, result.returncode, result.stderr)
         self.assertEqual([
-            {"owner": "run-4242", "devices": 2, "runtime": "iOS 27.2", "queued_at": CLOCK - 20},
-            {"owner": "session-abc", "devices": 1, "runtime": "iOS 27.2", "queued_at": CLOCK - 10},
-            {"owner": "session-ghi", "devices": 1, "runtime": "iOS 26.5", "queued_at": CLOCK - 10},
+            {"owner": "run-4242", "devices": 2, "runtime": "iOS 27.2", "queued_at": CLOCK - 20,
+             "kind": "ios-simulator", "slot": None},
+            {"owner": "session-abc", "devices": 1, "runtime": "iOS 27.2", "queued_at": CLOCK - 10,
+             "kind": "ios-simulator", "slot": None},
+            {"owner": "session-ghi", "devices": 1, "runtime": "iOS 26.5", "queued_at": CLOCK - 10,
+             "kind": "ios-simulator", "slot": None},
         ], status.get("waiting"))
 
     def test_shows_slot_2_free__while_a_ticket_wants_its_runtime(self):

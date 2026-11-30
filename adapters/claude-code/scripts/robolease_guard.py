@@ -1,7 +1,7 @@
 #!/usr/bin/python3
 """RoboLease's guard for Claude Code: a `PreToolUse` hook, run as `robolease_guard.py` with the
-harness's JSON payload on standard input. It refuses a command aimed at a simulator the session
-does not hold by printing a deny decision, and allows one by printing nothing. It reaches
+harness's JSON payload on standard input. It refuses a command aimed at a simulator or a physical
+device the session does not hold by printing a deny decision, and allows one by printing nothing. It reaches
 RoboLease only by running `robolease status --json` from PATH, and exits 0 whatever happens."""
 import json
 import os
@@ -9,6 +9,7 @@ import re
 import shlex
 import subprocess
 import sys
+from collections import namedtuple
 
 COMMAND = "robolease"
 SHELL_TOOL = "Bash"
@@ -20,6 +21,7 @@ STATUS_TIMEOUT_SEAM = "_ROBOLEASE_GUARD_STATUS_TIMEOUT"
 STATUS_TIMEOUT_SECONDS = 10
 NO_POOL = 4
 LEASED = "leased"
+PHYSICAL_KIND = "ios-device"
 
 # The same forms as the session-start hook's: only text inside them reaches a reason.
 DEVICE_ID_FORM = re.compile(r"[A-Za-z0-9-]{1,64}")
@@ -27,7 +29,7 @@ OWNER_FORM = re.compile(r"[A-Za-z0-9._:-]{1,128}")
 SIMULATOR_ID_SHAPE = re.compile(r"[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}")
 ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
 
-JUDGED_TOOL_WORDS = ("simctl", "xcodebuild", "simulator", "robolease-admin")
+JUDGED_TOOL_WORDS = ("simctl", "devicectl", "xcodebuild", "simulator", "robolease-admin")
 DEVICE_VARIABLE_WORDS = ("$ROBOLEASE_DEVICE_ID", "${ROBOLEASE_DEVICE_ID}")
 OPAQUE_MARKS = ("$(", "`", "<<", "$'", '$"')
 SEPARATOR_CHARACTERS = "();|&\n"
@@ -46,6 +48,12 @@ KILLERS = ("killall", "pkill")
 READING_SUBCOMMANDS = ("list", "help")
 POOL_SUBCOMMANDS = ("create", "clone", "delete", "erase", "rename", "upgrade", "runtime")
 ANY_DEVICE_WORDS = ("booted", "all")
+DEVICECTL_READS = ("list", "help")
+DEVICECTL_DEVICE = "device"
+DEVICECTL_DEVICE_READ = "info"
+DEVICE_OPTION = "--device"
+DEVICE_OPTION_JOINED = DEVICE_OPTION + "="
+DEVICE_OPTION_SHORT_LETTER = "d"
 TEST_ACTIONS = ("test", "test-without-building")
 DESTINATION_FLAG = "-destination"
 GENERIC_DESTINATION = "generic/"
@@ -59,14 +67,22 @@ XCODEBUILD_DESTINATION = "an `xcodebuild` destination must be `id=` a device thi
 XCODEBUILD_TEST = "`xcodebuild test` with no `-destination` picks a device itself."
 KILL = "killing a simulator process stops the devices of every session on this machine."
 ADMIN = "`robolease-admin` is the maintainer's command."
-OPAQUE = "the command runs text the guard cannot read, and that text names a simulator tool."
+OPAQUE = "the command runs text the guard cannot read, and that text names a simulator or device tool."
 TOOL_INPUT = "the simulator tool must name a device this session holds as its `udid`."
+DEVICECTL_DEVICE_RULE = "an `xcrun devicectl device` command must name a physical device this session holds, \
+once, as `--device <id>`, and carry no other single-dash word holding `d`, since `devicectl` may read it as `-d`."
+DEVICECTL_OTHER = "`xcrun devicectl` runs only `list`, `help`, `device info` and `device` commands aimed at \
+a physical device this session holds, with no option before the subcommand."
 
 REFUSED = "RoboLease refused this command: %s"
-HELD_ONE = " This session holds the device %s: aim `xcrun simctl` at that id, and `xcodebuild` at \
+HELD_ONE = " This session holds the simulator %s: aim `xcrun simctl` at that id, and `xcodebuild` at \
 `-destination id=%s`."
-HELD_SEVERAL = " This session holds the devices %s: aim `xcrun simctl` at one of those ids, and \
+HELD_SEVERAL = " This session holds the simulators %s: aim `xcrun simctl` at one of those ids, and \
 `xcodebuild` at `-destination id=<that id>`."
+HELD_PHYSICAL_ONE = " This session holds the physical device %s: aim `xcrun devicectl device` at \
+`--device %s`, and `xcodebuild` at `-destination id=%s`."
+HELD_PHYSICAL_SEVERAL = " This session holds the physical devices %s: aim `xcrun devicectl device` at \
+`--device <one of those ids>`, and `xcodebuild` at `-destination id=<that id>`."
 HELD_NONE = " This session holds no device: `robolease acquire --owner %s` leases one and prints its \
 device_id."
 HELD_NONE_UNNAMED = " This session holds no device it can name."
@@ -135,21 +151,35 @@ def judge_tool_input(tool_input, payload):
     held = held_ids(payload)
     if held is NO_POOL:
         return None
-    if "device" not in tool_input and is_held(tool_input.get("udid"), held):
+    if "device" not in tool_input and is_held(tool_input.get("udid"), held.simulators):
         return None
     return reason_for(TOOL_INPUT, held, owner_of(payload))
 
 
 def reason_for(rule, held, owner):
-    if len(held) == 1:
-        instead = HELD_ONE % (held[0], held[0])
-    elif held:
-        instead = HELD_SEVERAL % ", ".join(held)
+    if held.simulators or held.physical:
+        instead = simulators_held(held.simulators) + physical_held(held.physical)
     elif owner is not None:
         instead = HELD_NONE % owner
     else:
         instead = HELD_NONE_UNNAMED
     return REFUSED % rule + instead + RULES
+
+
+def simulators_held(ids):
+    if len(ids) == 1:
+        return HELD_ONE % (ids[0], ids[0])
+    if ids:
+        return HELD_SEVERAL % ", ".join(ids)
+    return ""
+
+
+def physical_held(ids):
+    if len(ids) == 1:
+        return HELD_PHYSICAL_ONE % (ids[0], ids[0], ids[0])
+    if ids:
+        return HELD_PHYSICAL_SEVERAL % ", ".join(ids)
+    return ""
 
 
 # MARK: - What the session holds
@@ -163,25 +193,32 @@ def is_in_form(value, form):
     return isinstance(value, str) and form.fullmatch(value) is not None
 
 
+Held = namedtuple("Held", "simulators physical")
+NOTHING_HELD = Held((), ())
+
+
 def held_ids(payload):
     """NO_POOL when `robolease status` exits 4; else the device ids, in their form, of the slots it
-    shows leased to the payload's session, sorted; none when it cannot say."""
+    shows leased to the payload's session, sorted, physical devices apart from simulators; a slot
+    with no `kind` is a simulator. Nothing held when it cannot say."""
     status, printed = run_status()
     if status == NO_POOL:
         return NO_POOL
     owner = owner_of(payload)
     if status != 0 or owner is None:
-        return ()
+        return NOTHING_HELD
     try:
         report = json.loads(printed)
     except (ValueError, RecursionError):
-        return ()
+        return NOTHING_HELD
     slots = report.get("slots") if isinstance(report, dict) else None
     if not isinstance(slots, list):
-        return ()
-    return tuple(sorted({slot["device_id"] for slot in slots
-                         if isinstance(slot, dict) and slot.get("owner") == owner and slot.get("state") == LEASED
-                         and is_in_form(slot.get("device_id"), DEVICE_ID_FORM)}))
+        return NOTHING_HELD
+    leased = [slot for slot in slots
+              if isinstance(slot, dict) and slot.get("owner") == owner and slot.get("state") == LEASED
+              and is_in_form(slot.get("device_id"), DEVICE_ID_FORM)]
+    return Held(tuple(sorted({slot["device_id"] for slot in leased if slot.get("kind") != PHYSICAL_KIND})),
+                tuple(sorted({slot["device_id"] for slot in leased if slot.get("kind") == PHYSICAL_KIND})))
 
 
 def run_status():
@@ -196,12 +233,16 @@ def run_status():
     return result.returncode, result.stdout
 
 
-def is_held(word, held):
-    """Whether `word` names a held device: a held id in either letter case, or the device variable
-    while one is held."""
+def is_held(word, ids):
+    """Whether `word` names one of `ids`: one in either letter case, or the device variable while
+    there is one."""
     if not isinstance(word, str):
         return False
-    return word.lower() in (device.lower() for device in held) or (bool(held) and word in DEVICE_VARIABLE_WORDS)
+    return is_one_of(word, ids) or (bool(ids) and word in DEVICE_VARIABLE_WORDS)
+
+
+def is_one_of(word, ids):
+    return word.lower() in (device.lower() for device in ids)
 
 
 # MARK: - The command text
@@ -277,7 +318,7 @@ def is_punctuation(word):
 
 def mentions_judged_tool(text):
     lowered = text.lower()
-    return ("simctl" in lowered or "robolease-admin" in lowered
+    return ("simctl" in lowered or "devicectl" in lowered or "robolease-admin" in lowered
             or ("xcodebuild" in lowered and ("-destination" in lowered or "test" in lowered))
             or (any(killer in lowered for killer in KILLERS) and "simulator" in lowered))
 
@@ -299,9 +340,11 @@ def segment_rule(words, held):
     if name in OPAQUE_COMMANDS:
         return opaque_rule(words)
     if name == "simctl":
-        return simctl_rule(rest, held)
+        return simctl_rule(rest, held.simulators)
+    if name == "devicectl":
+        return devicectl_rule(rest, held.physical)
     if name == "xcodebuild":
-        return xcodebuild_rule(rest, held)
+        return xcodebuild_rule(rest, held.simulators + held.physical)
     if name in KILLERS:
         return KILL if any("simulator" in word.lower() for word in rest) else None
     if name == "robolease-admin":
@@ -327,6 +370,49 @@ def simctl_rule(rest, held):
            for word in arguments):
         return SIMCTL_DEVICE
     return None
+
+
+def devicectl_rule(rest, held):
+    """Reads run for any session; a `device` command only with one `--device` value, a held
+    physical device's id."""
+    if not rest:
+        return None
+    subcommand = rest[0].lower()
+    if subcommand in DEVICECTL_READS:
+        return None
+    if subcommand != DEVICECTL_DEVICE:
+        return DEVICECTL_OTHER
+    if len(rest) > 1 and rest[1].lower() == DEVICECTL_DEVICE_READ:
+        return None
+    values = device_values(rest[1:])
+    if values is None or len(values) != 1 or not is_one_of(values[0], held):
+        return DEVICECTL_DEVICE_RULE
+    return None
+
+
+def device_values(arguments):
+    """The values given as `--device <value>` or `--device=<value>`; None when the option has no
+    value or is spelt any other way, a group of short options holding `d` included."""
+    values = []
+    for index, word in enumerate(arguments):
+        lowered = word.lower()
+        if word == DEVICE_OPTION:
+            if index + 1 == len(arguments):
+                return None
+            values.append(arguments[index + 1])
+        elif word.startswith(DEVICE_OPTION_JOINED):
+            values.append(word[len(DEVICE_OPTION_JOINED):])
+        elif lowered == DEVICE_OPTION or lowered.startswith(DEVICE_OPTION_JOINED) or is_short_device_option(lowered):
+            return None
+    return values
+
+
+def is_short_device_option(lowered):
+    """Whether a word is `-d` alone or in a group of short options, such as `-qd`, with or without
+    a joined value."""
+    if not lowered.startswith("-") or lowered.startswith("--"):
+        return False
+    return DEVICE_OPTION_SHORT_LETTER in lowered[1:].partition("=")[0]
 
 
 def xcodebuild_rule(rest, held):

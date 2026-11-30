@@ -118,7 +118,7 @@ def _run_verb(verb, args):
 
 
 def converge_pool(options):
-    """Plans from the spec and one live listing; with --apply, carries the plan out. Exit 1 when
+    """Plans from the spec's simulator rows and one live listing; with --apply, carries the plan out. Exit 1 when
     anything waits, is shared, is ambiguous, or failed; with --check, when anything differs from
     the spec."""
     path = cli.spec_path(options.spec)
@@ -130,7 +130,8 @@ def converge_pool(options):
     if document is None:
         sys.stderr.write("xcrun simctl list failed, so nothing was created or deleted.\n")
         return exits.NO_POOL
-    slots = broker.resolve(pool_spec.rows, ios_simulator.devices_in(document))
+    rows = [row for row in pool_spec.rows if row.kind == ios_simulator.KIND]
+    slots = cli.slots_of(pool_spec.rows, ios_simulator.devices_in(document), None)
     with store.locked(cli.state_dir()) as locked_store:
         holders = {lease["device_id"]: lease["owner"] for lease in locked_store.leases}
         moment = cli.now()
@@ -139,11 +140,11 @@ def converge_pool(options):
         if reaped or dropped:
             locked_store.save()
         kept_holders = {lease["device_id"]: lease["owner"] for lease in locked_store.leases}
-    steps = converge.plan(pool_spec.rows, document, holders)
-    sized = converge.sizes(pool_spec.rows, document, pool_spec.bloat_gb, kept_holders)
+    steps = converge.plan(rows, document, holders)
+    sized = converge.sizes(rows, document, pool_spec.bloat_gb, kept_holders)
     if options.check:
         return check(steps, sized)
-    retired = converge.retired(pool_spec.rows, document)
+    retired = converge.retired(rows, document)
     lines = [plan_line(step) for step in steps]
     is_settled = converge.is_converged(steps)
     if options.apply:
@@ -155,7 +156,7 @@ def converge_pool(options):
         if done:
             recache()
     lines.extend(size_line(found) for found in sized)
-    lines.extend(retired_lines(retired, {row.runtime for row in pool_spec.rows}))
+    lines.extend(retired_lines(retired, {row.runtime for row in rows}))
     for line in lines:
         print(line)
     if not lines:
@@ -325,7 +326,7 @@ def force_release(options):
         raise UsageError("release takes a slot's lease back only with --force and --slot N")
     pool_spec = spec.load(cli.spec_path(options.spec))
     listed = listing.NO_LISTING if pool_spec is None else cli.listing_of(options, True)
-    slots = [] if pool_spec is None else broker.resolve(pool_spec.rows, cli.devices_of(listed))
+    slots = [] if pool_spec is None else cli.slots_of(pool_spec.rows, cli.devices_of(listed), None)
     with store.locked(cli.state_dir()) as locked_store:
         moment = cli.now()
         cli.keep_if_new(listed, moment)
@@ -335,7 +336,7 @@ def force_release(options):
             locked_store.leases.remove(lease)
         reaped, dropped, abandoned = cli.tidy(slots, locked_store, moment, None, True)
         if not options.no_shutdown:
-            for lease in chosen:
+            for lease in [one for one in chosen if not broker.is_hardware_lease(one)]:
                 lease.update(state=broker.RELEASING, releasing_at=moment)
                 locked_store.leases.append(lease)
         if chosen or reaped or dropped:
@@ -355,7 +356,7 @@ def reap(options):
     reaped. Shuts down only the devices of the abandoned releases it finishes."""
     pool_spec = spec.load(cli.spec_path(options.spec))
     listed = listing.NO_LISTING if pool_spec is None else cli.listing_of(options, False)
-    slots = [] if pool_spec is None else broker.resolve(pool_spec.rows, cli.devices_of(listed))
+    slots = [] if pool_spec is None else cli.slots_of(pool_spec.rows, cli.devices_of(listed), None)
     with store.locked(cli.state_dir()) as locked_store:
         moment = cli.now()
         cli.keep_if_new(listed, moment)
@@ -383,7 +384,7 @@ def reserve(options):
         sys.stderr.write("%s reserve: the spec at %s has no slot %d.\n" % (PROG, path, options.slot))
         return exits.USAGE
     listed = cli.listing_of(options, False)
-    slots = broker.resolve(pool_spec.rows, cli.devices_of(listed))
+    slots = cli.slots_of(pool_spec.rows, cli.devices_of(listed), None)
     slot = next(one for one in slots if one.row is rows[0])
     with store.locked(cli.state_dir()) as locked_store:
         moment = cli.now()

@@ -20,11 +20,30 @@ is usually in `$ROBOLEASE_DEVICE_ID` in your shell commands, but that variable m
   one to this session; aim every tool at the `device_id` it prints. When `$ROBOLEASE_OWNER` is
   empty, or `acquire` or `run` exits 3 or 4, tell the person.
 
-A command aimed at a device this session does not hold is refused before it runs: `simctl` naming
-no device you hold, or naming `booted`, `all` or another device; `simctl` `create`, `erase` and
-`delete`; `xcodebuild` aimed at a device you do not hold, or `test` with no `-destination`;
-`killall Simulator`; `robolease-admin`. The refusal names the device you hold, or the `acquire`
-line when you hold none: use that. When a refusal is wrong, tell the person.
-
 `robolease rules` prints the rules for using a leased device, getting one by hand, and giving it
 back. Run it before doing any of those.
+
+## Physical iPhones and iPads
+
+A session never gets a physical device unless it asks for one:
+`robolease acquire --kind ios-device --owner "$ROBOLEASE_OWNER"` leases a free one, and
+`--slot <N>` in place of `--kind ios-device` leases slot N. Lease one only when the task needs
+real hardware. Aim every tool at the `device_id` the lease prints: `xcrun devicectl device … --device <id>`,
+with the id written out, since the guard refuses `$ROBOLEASE_DEVICE_ID` for `devicectl`, and
+`xcodebuild -destination id=<id>`.
+
+When `acquire` exits 3 for a physical device, its message lists each slot with who holds it or
+why it is unavailable (not connected, not paired, developer mode off): tell the person that.
+
+`xcrun devicectl` was seen not to run in a sandboxed shell, nor `xcodebuild` on a project with a
+package dependency; `acquire` then exits 4 and reports the device service unreachable. Tell the
+person rather than retrying.
+
+## What is refused
+
+A command aimed at a device this session does not hold is refused before it runs: `simctl` naming
+no simulator you hold, or naming `booted`, `all` or another device; `simctl` `create`, `erase` and
+`delete`; `xcrun devicectl device` other than `info` naming no physical device you hold as `--device <id>`;
+every `devicectl` subcommand but `list`, `help` and `device`, `manage` and `diagnose` included; `xcodebuild` aimed at a device you do not hold, or `test` with
+no `-destination`; `killall Simulator`; `robolease-admin`. The refusal names the devices you hold,
+or the `acquire` line when you hold none: use that. When a refusal is wrong, tell the person.

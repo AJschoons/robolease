@@ -32,6 +32,9 @@ branch based at 9a3158b, by a check that ran `list devices`, `device info` `lock
 `device reboot`, `device uninstall app`, and `xcodebuild -showdestinations`, `build-for-testing` and
 `test-without-building` against the device, each with the Owner's yes in the session. No pairing
 change has run under them.
+Every `robolease-013-ios-device-lease` row of §5 verified on 2026-11-30 on a branch based at
+8e3fa4f. §7's sentence on pre-authorized test-device actions was exercised once, by a reboot, on
+that branch.
 
 ## 1 · Identity
 
@@ -183,6 +186,28 @@ adds its row:
 | Reservations in the store | `/usr/bin/python3 -m unittest tests.test_reservation_store` | `robolease-006-reserve` |
 | A guard command with its script missing | `/usr/bin/python3 -m unittest tests.test_guard_missing_script` | `robolease-017-dogfood-fixes` |
 | A verb's `--help` | `/usr/bin/python3 -m unittest tests.test_verb_help` | `robolease-017-dogfood-fixes` |
+| A device row | `/usr/bin/python3 -m unittest tests.test_device_row` | `robolease-013-ios-device-lease` |
+| `acquire` of a device, by kind and by slot | `/usr/bin/python3 -m unittest tests.test_device_acquire` | `robolease-013-ios-device-lease` |
+| The device listing | `/usr/bin/python3 -m unittest tests.test_device_listing` | `robolease-013-ios-device-lease` |
+| `status` of a device slot | `/usr/bin/python3 -m unittest tests.test_device_status` | `robolease-013-ios-device-lease` |
+| Releasing a device leaves it alone | `/usr/bin/python3 -m unittest tests.test_device_release` | `robolease-013-ios-device-lease` |
+| Reaping a device lease | `/usr/bin/python3 -m unittest tests.test_device_reaping` | `robolease-013-ios-device-lease` |
+| `converge` beside a device row | `/usr/bin/python3 -m unittest tests.test_device_converge` | `robolease-013-ios-device-lease` |
+| Nothing `devicectl` wrote is printed | `/usr/bin/python3 -m unittest tests.test_device_printed_text` | `robolease-013-ios-device-lease` |
+| Why a device is unavailable | `/usr/bin/python3 -m unittest tests.test_device_reasons` | `robolease-013-ios-device-lease` |
+| The wake call | `/usr/bin/python3 -m unittest tests.test_device_wake` | `robolease-013-ios-device-lease` |
+| Waiting for a device | `/usr/bin/python3 -m unittest tests.test_device_waiting` | `robolease-013-ios-device-lease` |
+| A device holder asks again | `/usr/bin/python3 -m unittest tests.test_device_owner_again` | `robolease-013-ios-device-lease` |
+| `run` with a device | `/usr/bin/python3 -m unittest tests.test_device_run` | `robolease-013-ios-device-lease` |
+| The maintainer's verbs on a device slot | `/usr/bin/python3 -m unittest tests.test_device_admin` | `robolease-013-ios-device-lease` |
+| The guard: `devicectl` reads | `/usr/bin/python3 -m unittest tests.test_guard_devicectl_reads` | `robolease-013-ios-device-lease` |
+| The guard: `devicectl` at a held device, and how it is named | `/usr/bin/python3 -m unittest tests.test_guard_devicectl_held` | `robolease-013-ios-device-lease` |
+| The guard: `devicectl` refused for every session | `/usr/bin/python3 -m unittest tests.test_guard_devicectl_refused` | `robolease-013-ios-device-lease` |
+| The guard: what each kind of held device allows | `/usr/bin/python3 -m unittest tests.test_guard_devicectl_kinds` | `robolease-013-ios-device-lease` |
+| The guard: the refusal names what is held by kind | `/usr/bin/python3 -m unittest tests.test_guard_devicectl_reason` | `robolease-013-ios-device-lease` |
+| The guard: its base paths for `devicectl` | `/usr/bin/python3 -m unittest tests.test_guard_devicectl_unchanged` | `robolease-013-ios-device-lease` |
+| The instructions carry the device facts | `/usr/bin/python3 -m unittest tests.test_device_instructions` | `robolease-013-ios-device-lease` |
+| Held-out examples for the device guard and instructions | `/usr/bin/python3 -m unittest tests.test_device_held_out` | `robolease-013-ios-device-lease` |
 | Personal-details check, whole tree | `/usr/bin/python3 tools/check_personal_details.py`; the runner also runs it with `--commits main..HEAD` | `robolease-000-bootstrap` |
 
 - **Verdict lines**: `Ran N tests in …` then `OK`, or `FAILED (failures=F, errors=E)`; exit code
@@ -278,7 +303,7 @@ adds its row:
 **A physical iOS device check** runs only when the brief asks for one, under these rules:
 
 - The device is the Owner's own. The check addresses only the one iPhone or iPad the Owner names
-  for it in the session, by that device's identifier on every `--device` and `-destination`. It
+  for it in the session, or the test devices a brief names (below), by that device's identifier on every `--device` and `-destination`. It
   never addresses another attached device, and never passes a simulator's identifier to a
   `devicectl device` subcommand: the listing holds simulators too, and
   `properties.hardware.reality` tells `physical` from `simulated`.
@@ -294,6 +319,10 @@ adds its row:
   once for the rest of the session.
   It never renames the device, erases or restores it, or changes its settings, profiles or
   pasteboard, and a `devicectl` subcommand the brief does not list is one it never runs.
+- A brief may name dedicated test devices and pre-authorize, on those devices only, reboot,
+  launch and terminate, and installing and removing a throwaway app; the brief's words then stand
+  in for the typed yes for those actions. Steps that need hands on the device, signing, every
+  other action and every other device still need the Owner's yes typed in the session.
 - Signing is the Owner's. An install needs a signed app; the check uses only the team and
   provisioning flags the Owner gives in the session, and creates no certificate, profile or
   device registration otherwise. With no team, an install is not run.
