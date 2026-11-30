@@ -24,6 +24,9 @@ AT = "@"
 OUTSIDE_EMAIL = NAME + AT + "fernhollow" + ".test"
 GITHUB_NOREPLY = "12345+" + NAME + AT + "users.noreply" + ".github.com"
 RANDOM_ID = "3f2a9c1e" + "-" + "7b4d" + "-" + "4e8a" + "-" + "9c3f" + "-" + "a1b2c3d4e5f6"
+RANDOM_PHYSICAL_ID = "3f2a9c1e" + "-" + "7b4d4e8a" + "9c3fa1b2"
+RANDOM_ECID = "48613" + "92075" + "314628"
+RANDOM_SERIAL = "F4KQ7" + "XWZ2M"
 ZEBRA = "Zeb" + "ra Corp"
 QUOKKA = "Quo" + "kka Labs"
 
@@ -408,6 +411,145 @@ class DeviceIdRule(CheckTestCase):
         result = self.run_check(repo.path, denylist=CLEARED)
 
         self.assertReports(result, "notes.txt:1: device-id: ", device_id)
+
+    def test_reports_a_random_looking_8_16_id__in_either_case(self):
+        """a random-looking 8-16 id is a hit in either case — it is the shape of a physical iPhone's UDID"""
+        for device_id in (RANDOM_PHYSICAL_ID, RANDOM_PHYSICAL_ID.upper()):
+            with self.subTest(device_id):
+                repo = self.given_repo()
+                repo.track("notes.txt", "device " + device_id + "\n")
+
+                result = self.run_check(repo.path, denylist=CLEARED)
+
+                self.assertReports(result, "notes.txt:1: device-id: ", device_id)
+
+    def test_reports_a_random_looking_8_16_id__when_a_hyphen_joins_it_to_a_word(self):
+        """an 8-16 id inside a hyphenated name is still the id — log and folder names carry it as `<word>-<id>`"""
+        repo = self.given_repo()
+        repo.track("notes.txt", "open device-" + RANDOM_PHYSICAL_ID + "-crash.log\n")
+
+        result = self.run_check(repo.path, denylist=CLEARED)
+
+        self.assertReports(result, "notes.txt:1: device-id: ", RANDOM_PHYSICAL_ID)
+
+    def test_allows_an_8_16_shape__inside_a_longer_run_of_hex_digits(self):
+        """hex on either side makes it some other value, not a device id — hashes and digests run longer"""
+        for text in ("5" + RANDOM_PHYSICAL_ID, RANDOM_PHYSICAL_ID + "c"):
+            with self.subTest(text):
+                repo = self.given_repo()
+                repo.track("notes.txt", "digest " + text + "\n")
+
+                result = self.run_check(repo.path, denylist=CLEARED)
+
+                self.assertClean(result, "notes.txt:")
+
+    def test_allows_an_8_16_id__when_both_groups_are_one_repeated_hex_digit(self):
+        """8-16 ids whose two groups each repeat one hex digit are invented — docs and tests need a fake physical device"""
+        for device_id in ("11111111" + "-" + "2222222222222222",
+                          "00000000" + "-" + "0000000000000000",
+                          "AAAAAAAA" + "-" + "bbbbbbbbbbbbbbbb"):
+            with self.subTest(device_id):
+                repo = self.given_repo()
+                repo.track("notes.txt", "device " + device_id + "\n")
+
+                result = self.run_check(repo.path, denylist=CLEARED)
+
+                self.assertClean(result, "notes.txt:")
+
+    def test_reports_an_8_16_id__when_only_one_group_is_a_repeated_digit(self):
+        """the repeated-digit allowance needs both groups — real UDIDs begin with a run like 0000"""
+        for device_id in ("00000000" + "-" + "7b4d4e8a9c3fa1b2",
+                          "3f2a9c1e" + "-" + "2222222222222222"):
+            with self.subTest(device_id):
+                repo = self.given_repo()
+                repo.track("notes.txt", "device " + device_id + "\n")
+
+                result = self.run_check(repo.path, denylist=CLEARED)
+
+                self.assertReports(result, "notes.txt:1: device-id: ", device_id)
+
+    def test_reports_a_16_digit_number_standing_alone(self):
+        """a 16-digit decimal standing alone is a hit — it is the shape of a device's ECID in devicectl's JSON"""
+        for text in ("ecid " + RANDOM_ECID, '"ecid" : ' + RANDOM_ECID + ","):
+            with self.subTest(text):
+                repo = self.given_repo()
+                repo.track("notes.txt", text + "\n")
+
+                result = self.run_check(repo.path, denylist=CLEARED)
+
+                self.assertReports(result, "notes.txt:1: device-id: ", RANDOM_ECID)
+
+    def test_allows_a_16_digit_number__when_it_repeats_one_digit(self):
+        """a run of one repeated digit is invented — docs and tests need a fake ECID"""
+        repo = self.given_repo()
+        repo.track("notes.txt", "ecid " + "1" * 16 + "\n")
+
+        result = self.run_check(repo.path, denylist=CLEARED)
+
+        self.assertClean(result, "notes.txt:")
+
+    def test_reports_a_15_digit_number_standing_alone(self):
+        """15 digits is a hit too — an ECID below 10^15 is written with one digit fewer"""
+        repo = self.given_repo()
+        repo.track("notes.txt", "ecid " + RANDOM_ECID[1:] + "\n")
+
+        result = self.run_check(repo.path, denylist=CLEARED)
+
+        self.assertReports(result, "notes.txt:1: device-id: ", RANDOM_ECID[1:])
+
+    def test_allows_a_17_digit_number(self):
+        """17 digits or more is no ECID — an ECID fits in 53 bits, and longer runs are nanosecond times and Int64.max"""
+        repo = self.given_repo()
+        repo.track("notes.txt", "at " + RANDOM_ECID + "7" + "\n")
+
+        result = self.run_check(repo.path, denylist=CLEARED)
+
+        self.assertClean(result, "notes.txt:")
+
+    def test_allows_16_digits__after_a_decimal_point(self):
+        """digits after a decimal point are a fraction, not an ECID — a float's repr runs to 16 and more"""
+        repo = self.given_repo()
+        repo.track("notes.txt", "ratio 0." + RANDOM_ECID + "\n")
+
+        result = self.run_check(repo.path, denylist=CLEARED)
+
+        self.assertClean(result, "notes.txt:")
+
+    def test_allows_16_digits__joined_to_a_letter(self):
+        """digits glued to a letter are part of a longer token, not an ECID standing alone"""
+        repo = self.given_repo()
+        repo.track("notes.txt", "token x" + RANDOM_ECID + " " + RANDOM_ECID + "q\n")
+
+        result = self.run_check(repo.path, denylist=CLEARED)
+
+        self.assertClean(result, "notes.txt:")
+
+    def test_allows_a_13_digit_number(self):
+        """13 digits is a millisecond timestamp, not an ECID — reporting it would flood test fixtures"""
+        repo = self.given_repo()
+        repo.track("notes.txt", "at " + "1732912" + "345678" + "\n")
+
+        result = self.run_check(repo.path, denylist=CLEARED)
+
+        self.assertClean(result, "notes.txt:")
+
+    def test_reports_ten_capitals_and_digits_mixed(self):
+        """ten capital letters and digits, mixed, standing alone are a hit — the shape of a recent device serial"""
+        repo = self.given_repo()
+        repo.track("notes.txt", "serial " + RANDOM_SERIAL + "\n")
+
+        result = self.run_check(repo.path, denylist=CLEARED)
+
+        self.assertReports(result, "notes.txt:1: device-id: ", RANDOM_SERIAL)
+
+    def test_allows_ten_capitals__with_no_digit(self):
+        """a ten-letter capitalised word is not a serial — every serial seen mixes letters and digits"""
+        repo = self.given_repo()
+        repo.track("notes.txt", "state " + "UNRE" + "SERVED" + "\n")
+
+        result = self.run_check(repo.path, denylist=CLEARED)
+
+        self.assertClean(result, "notes.txt:")
 
 
 # MARK: - deny-list: literals from ROBOLEASE_DENYLIST, else <git common dir>/info/personal-denylist

@@ -31,6 +31,15 @@ HEX = "[0-9A-Fa-f]"
 DEVICE_ID = re.compile(
     r"(?<![0-9A-Fa-f])" + "-".join(HEX + "{%d}" % n for n in (8, 4, 4, 4, 12)) + r"(?![0-9A-Fa-f])"
 )
+# A physical iPhone's or iPad's UDID: 8 hex digits, a hyphen, 16 hex digits.
+PHYSICAL_DEVICE_ID = re.compile(
+    r"(?<![0-9A-Fa-f])" + "-".join(HEX + "{%d}" % n for n in (8, 16)) + r"(?![0-9A-Fa-f])"
+)
+# A device's ECID as devicectl's JSON writes it: a decimal integer of 15 or 16 digits, not a fraction.
+ECID = re.compile(r"(?<![0-9A-Za-z.])[0-9]{15,16}(?![0-9A-Za-z])")
+# A recent device's serial number: ten capital letters and digits, both present.
+SERIAL = re.compile(r"(?<![0-9A-Za-z])(?=[A-Z0-9]{0,9}[0-9])(?=[A-Z0-9]{0,9}[A-Z])[A-Z0-9]{10}(?![0-9A-Za-z])")
+DEVICE_ID_PATTERNS = (DEVICE_ID, PHYSICAL_DEVICE_ID, ECID, SERIAL)
 
 LICENSE_PATH = "LICENSE"
 LICENSE_EXEMPT_PREFIX = "Copyright (c)"
@@ -116,9 +125,10 @@ def hits_in(text, denylist, scan_denylist=True, allow_commit_noreply=False):
     for match in EMAIL.finditer(text):
         if not is_allowed_email(match.group(0), allow_commit_noreply):
             yield "email", match.group(0).rstrip(".")
-    for match in DEVICE_ID.finditer(text):
-        if not is_invented_device_id(match.group(0)):
-            yield "device-id", match.group(0)
+    for pattern in DEVICE_ID_PATTERNS:
+        for match in pattern.finditer(text):
+            if not is_invented_device_id(match.group(0)):
+                yield "device-id", match.group(0)
     if scan_denylist:
         lowered = text.lower()
         for entry in denylist:

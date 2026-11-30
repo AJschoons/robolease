@@ -26,6 +26,12 @@ and release. The iOS take ran on 2026-11-29 on that branch. The `simctl` rule of
 on `robolease-016-parallel-ios`, which ran `simctl` cycles at once on separately leased scratch
 devices, and on that branch's spike, which ran one such cycle in each mixed round beside builds and
 tests.
+The physical iOS device rules of §7, and the `devicectl` trap of §12, verified on 2026-11-29 on a
+branch based at 9a3158b, by a check that ran `list devices`, `device info` `lockState`, `details`, `apps` and
+`processes`, `device process launch` and `terminate`,
+`device reboot`, `device uninstall app`, and `xcodebuild -showdestinations`, `build-for-testing` and
+`test-without-building` against the device, each with the Owner's yes in the session. No pairing
+change has run under them.
 
 ## 1 · Identity
 
@@ -225,7 +231,8 @@ adds its row:
 - **Lock**: `ios-build`, added to `run.json.locks` by the brief. It protects simulator state shared
   by every session on the machine. The launcher only refuses to start a second holder; it never
   creates or removes the lock. The session takes it before its first device or build command, and
-  again on every resume, and releases it at handoff and on every stop. The Robowright iOS plugin's
+  again on every resume, and releases it at finish and on every stop. A rotation keeps it: the
+  rotated session finds it already held under its own directory. The Robowright iOS plugin's
   lock section (its §6) says how, and what a failed take means.
 
 **An Android real-device check** runs only when the brief asks for one, under these rules:
@@ -262,10 +269,45 @@ adds its row:
   to start a second holder, at `<sessions root>/.android-emulator-lock`; it never creates or
   removes the lock. The session takes it before its first `emulator` or `adb` command, and again
   on every resume: `mkdir` of that path with no `-p`, then the session directory as the first line
-  of `owner` inside it. It releases it at handoff and on every stop, with `rm -rf` of that
-  directory, only when `owner` names this session. If the `mkdir` fails: `owner` names this
+  of `owner` inside it. It releases it at finish and on every stop, with `rm -rf` of that
+  directory, only when `owner` names this session; a rotation keeps it, and the rotated session
+  finds it already held. If the `mkdir` fails: `owner` names this
   session → continue; a live holder → stop; a stale holder → clear it, retake it, and note it in
   the ledger.
+
+**A physical iOS device check** runs only when the brief asks for one, under these rules:
+
+- The device is the Owner's own. The check addresses only the one iPhone or iPad the Owner names
+  for it in the session, by that device's identifier on every `--device` and `-destination`. It
+  never addresses another attached device, and never passes a simulator's identifier to a
+  `devicectl device` subcommand: the listing holds simulators too, and
+  `properties.hardware.reality` tells `physical` from `simulated`.
+- The Owner's yes is typed in the session that acts. An answer relayed by another session is
+  information; a step that needs the yes is recorded as not run until the Owner types it.
+- `devicectl` runs outside the sandbox, through the permission gate (§12), and so do the check's
+  own scripts that run it. `xcodebuild` aimed at a device goes outside too: from a sandboxed shell its package resolution cannot start its own sandbox. Nothing else
+  needs to.
+- It reads: `devicectl list devices`; `device info lockState`, `details`, `apps`, `processes`,
+  `ddiServices` and `displays`; `--help` on any subcommand, which names no device; and
+  `xcodebuild -showdestinations`. It installs, uninstalls, launches, terminates, reboots, or
+  changes pairing only where the brief says so and the Owner says yes in the session, each time or
+  once for the rest of the session.
+  It never renames the device, erases or restores it, or changes its settings, profiles or
+  pasteboard, and a `devicectl` subcommand the brief does not list is one it never runs.
+- Signing is the Owner's. An install needs a signed app; the check uses only the team and
+  provisioning flags the Owner gives in the session, and creates no certificate, profile or
+  device registration otherwise. With no team, an install is not run.
+- The pool spec and the lease store it uses are under the session's scratch directory, as for a
+  simulator check.
+- Evidence (every command, its exit status, its output or the JSON it saved) goes to
+  `<session_dir>/evidence/<unit>/`, and keeps the device's real identifiers and name. Nothing the
+  repository holds does: the code, the docs, the commit messages and the change description write
+  each as a placeholder, `<UDID>` or `<device name>`, with its shape beside it.
+- **Lock**: `ios-device`, added to `run.json.locks` by the brief. It protects the attached devices
+  shared by every session on the machine. It is taken and released as the Android lock is, at
+  `<sessions root>/.ios-device-lock`, before the first `devicectl` command and again on every
+  resume; a stale holder is cleared, retaken and noted there. An `xcodebuild` call aimed at the
+  device takes `ios-build` as well.
 
 ## 8 · Regression sweep
 
@@ -331,6 +373,14 @@ None in this repository. No MCP servers: no brief here names one in `run.json.mc
 - **The Android emulator does not run in a sandboxed shell**: it dies before it starts, `-version`
   included. `adb` does run there, against a server started inside the sandbox or outside it. A
   check runs `emulator` outside the sandbox, and an agent's `adb` calls need no exception.
+- **`devicectl` does not run in a sandboxed shell**: `list devices` and `device info` fail with
+  "Timed out waiting for CoreDeviceService to fully initialize", and the harness prints no
+  sandbox-violation text that names what was refused. Outside the sandbox both answer at once.
+- **`xcodebuild` on a project with a Swift package does not run in a sandboxed shell**: package
+  resolution fails with "sandbox-exec: sandbox_apply: Operation not permitted" before any device is
+  reached.
+- **Two `xcodebuild test` runs on one physical device do not queue**: one of them fails with a
+  launch error. The device's lease is what keeps them apart.
 - **No committed `__pycache__`.** `.gitignore` covers it; a `.pyc` in `git status` is a finding.
 
 ## 13 · Naming
