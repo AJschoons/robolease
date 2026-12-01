@@ -17,6 +17,7 @@ import time
 import unittest
 from pathlib import Path
 
+from tests.fake_android import EMU_KILL, EMULATOR_STARTED, KILL_SERVER, SNAPSHOT_SAVE, FakeAndroid
 from tests.fake_ps import FakePs
 from tests.fake_xcrun import (
     DEVICE_LIST, LOCK_STATE, FakeXcrun, device, device_listing, device_option_of, operation_of, simctl_listing,
@@ -76,7 +77,8 @@ SECOND_PHONE_NAME = "Example Phone 2"
 # waiting suites use instead, and a ticket's shape as the store holds it (D17, Formats).
 WAIT_POLL_SEAM = "_ROBOLEASE_WAIT_POLL"
 QUICK_POLL = 0.1
-TICKET_KEYS = {"schema", "ticket", "owner", "devices", "runtime", "queued_at", "polled_at"}
+# A ticket a waiter writes: D17's shape, with the `kind` of D15.
+TICKET_KEYS = {"schema", "ticket", "owner", "devices", "runtime", "queued_at", "polled_at", "kind"}
 TICKET_FORM = re.compile(r"[A-Za-z0-9-]{1,64}")
 
 # `robolease-admin converge`: a second model, the identifiers the fake gives `MODEL` and `RUNTIME`,
@@ -254,11 +256,16 @@ def run_owner(pid):
     return "run-%d" % pid
 
 
-def ticket(name, owner, devices=1, runtime=RUNTIME, queued_at=CLOCK, polled_at=CLOCK):
+def ticket(name, owner, devices=1, runtime=RUNTIME, queued_at=CLOCK, polled_at=CLOCK, kind=None):
     """One stored ticket in the Formats shape (D17): a place in the queue, `name` its `ticket`
-    value. With no waiter behind it, it stays only while `polled_at` is 30 seconds old or less."""
-    return {"schema": 1, "ticket": name, "owner": owner, "devices": devices, "runtime": runtime,
-            "queued_at": queued_at, "polled_at": polled_at}
+    value. With no waiter behind it, it stays only while `polled_at` is 30 seconds old or less.
+    It has a `kind` key (D15) only when `kind` is given: a stored ticket without one is a
+    simulator's."""
+    entry = {"schema": 1, "ticket": name, "owner": owner, "devices": devices, "runtime": runtime,
+             "queued_at": queued_at, "polled_at": polled_at}
+    if kind is not None:
+        entry["kind"] = kind
+    return entry
 
 
 def device_ticket(name, owner, slot=None, devices=1, queued_at=CLOCK, polled_at=CLOCK):
@@ -341,6 +348,11 @@ class Probe:
         """The three device variables as the probe saw them; None for one it did not have."""
         env = self.report()["env"]
         return {name: env.get(name) for name in DEVICE_VARIABLES}
+
+    def variables(self, *names):
+        """The variables `names` as the probe saw them; None for one it did not have."""
+        env = self.report()["env"]
+        return {name: env.get(name) for name in names}
 
     def signals(self):
         """The signal numbers the probe received, oldest first."""
@@ -1426,3 +1438,291 @@ def slot_entry(status, slot):
     """The `status --json` entry for `slot`."""
     entries = [entry for entry in status["slots"] if entry.get("slot") == slot]
     return entries[0] if len(entries) == 1 else None
+
+
+# MARK: - Android emulators
+
+ANDROID_KIND = "android-emulator"
+ANDROID_SLOT = 11
+AVD_1 = "Example_AVD_1"
+AVD_2 = "Example_AVD_2"
+CONSOLE_PORT = 5600
+ADB_SERVER_PORT = 5701
+SERIAL = "emulator-5600"
+SIM_SLOT = 1
+SIM_NAME = "Example Sim 1"
+FORMATS_CWD = "/work/app"
+# The lease of 001's D5 that a request with no `--kind` is printed and stored with, exactly.
+BASE_LEASE_KEYS = {"schema", "slot", "kind", "device_id", "name", "runtime", "owner", "evidence", "cwd",
+                   "acquired_at", "renewed_at", "state", "releasing_at"}
+ANDROID_LEASE_KEYS = BASE_LEASE_KEYS | {"serial", "adb_server_port", "emulator", "starting_at"}
+# The seams for D8's poll, about once a second, and D5's listing limit, 60 seconds.
+START_POLL_SEAM = "_ROBOLEASE_START_POLL"
+AVD_LIST_LIMIT_SEAM = "_ROBOLEASE_AVD_LIST_TIMEOUT"
+QUICK_START_POLL = 0.05
+STEP_WAIT = 20
+# The seams for D9's start limit (180 s) and D10's stop: the wait for the pid to end after `emu kill`
+# (60 s), each `adb` call's limit, the save's included, and the whole stop's (120 s).
+START_LIMIT_SEAM = "_ROBOLEASE_START_TIMEOUT"
+STOP_EXIT_WAIT_SEAM = "_ROBOLEASE_STOP_EXIT_WAIT"
+ADB_LIMIT_SEAM = "_ROBOLEASE_ADB_TIMEOUT"
+STOP_LIMIT_SEAM = "_ROBOLEASE_STOP_TIMEOUT"
+# The seam for D12's age past which a `starting` lease is abandoned (300 s).
+START_ABANDONED_AGE_SEAM = "_ROBOLEASE_START_ABANDONED_AGE"
+# A start time `ps` may report for an emulator's pid once another process has it.
+OTHER_EMULATOR_STARTED = "Mon Nov 30 08:00:00 2026"
+
+
+def android_row(slot, name, console_port, adb_server_port, **extra):
+    """One Android spec row in D2's shape; `extra` keys added as given."""
+    entry = {"slot": slot, "kind": ANDROID_KIND, "name": name, "console_port": console_port,
+             "adb_server_port": adb_server_port}
+    entry.update(extra)
+    return entry
+
+
+def formats_rows():
+    """The Formats spec's two rows: slot 1, `Example Sim 1`, and slot 11, `Example_AVD_1` on
+    console port 5600 behind adb server 5701."""
+    return [row(SIM_SLOT, SIM_NAME), android_row(ANDROID_SLOT, AVD_1, CONSOLE_PORT, ADB_SERVER_PORT)]
+
+
+def emulator_record(pid, started=EMULATOR_STARTED):
+    """A lease's `emulator` (D7)."""
+    return {"pid": pid, "started": started}
+
+
+def android_lease(slot=ANDROID_SLOT, name=AVD_1, console_port=CONSOLE_PORT, adb_server_port=ADB_SERVER_PORT,
+                  owner=OTHER_OWNER, emulator=None, state="held", starting_at=None, releasing_at=None,
+                  cwd="/Users/you/work/app", evidence=None, acquired_at=None, renewed_at=None, clock=None):
+    """One stored Android lease in the Formats shape (D7). Defaults keep it alive under every
+    reaping rule, as `lease` does: a time limit of 43,200 seconds renewed a minute before `clock`."""
+    entry = lease(slot, name, 1, owner=owner, runtime=None, cwd=cwd, evidence=evidence, acquired_at=acquired_at,
+                  renewed_at=renewed_at, state=state, releasing_at=releasing_at, clock=clock)
+    entry.update(kind=ANDROID_KIND, device_id=name, starting_at=starting_at, serial="emulator-%d" % console_port,
+                 adb_server_port=adb_server_port, emulator=emulator)
+    return entry
+
+
+def formats_lease(pid):
+    """The Formats lease, word for word, with the emulator's pid `pid`."""
+    return {"schema": 1, "slot": 11, "kind": "android-emulator", "device_id": "Example_AVD_1",
+            "name": "Example_AVD_1", "runtime": None, "owner": "session-abc",
+            "evidence": {"type": "ttl", "seconds": 43200}, "cwd": "/work/app",
+            "acquired_at": 1795000000, "renewed_at": 1795000000, "state": "held", "releasing_at": None,
+            "starting_at": None, "serial": "emulator-5600", "adb_server_port": 5701,
+            "emulator": {"pid": pid, "started": "Sun Nov 29 10:00:00 2026"}}
+
+
+def process_exists(pid):
+    """Whether any process, a zombie included, has `pid`; one that refuses the probe exists."""
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def calls_in_short(calls):
+    """Each adb call as (operation, server port, serial)."""
+    return [(call["operation"], call["port"], call["serial"]) for call in calls]
+
+
+class AndroidTestCase(LeaseTestCase):
+    """`LeaseTestCase` plus a fake Android SDK (`tests/fake_android.py`) that `ANDROID_HOME` names,
+    every fake emulator killed at cleanup, and D8's poll at 0.05 s through its seam. With
+    `sdk_under_home` the SDK is at `~/Library/Android/sdk` under the scratch home instead, and
+    neither `ANDROID_HOME` nor `ANDROID_SDK_ROOT` is set."""
+
+    sdk_under_home = False
+
+    def setUp(self):
+        super().setUp()
+        sdk = self.home / "Library" / "Android" / "sdk" if self.sdk_under_home else None
+        self.android = FakeAndroid(self.scratch, self.ps.control, sdk)
+        self.addCleanup(self.android.stop_all)
+        self.given_start_poll(QUICK_START_POLL)
+
+    def env(self, **variables):
+        """`LeaseTestCase.env` with `ANDROID_HOME` naming the fake SDK, unless `sdk_under_home`."""
+        merged = {} if self.sdk_under_home else {"ANDROID_HOME": str(self.android.sdk)}
+        merged.update(variables)
+        return super().env(**merged)
+
+    # MARK: Given
+
+    def given_formats_pool(self):
+        """The Formats spec, `Example Sim 1` listed as `<1>`, and `-list-avds` printing `Example_AVD_1`."""
+        self.given_spec(formats_rows())
+        self.given_devices(sim(SIM_NAME, 1))
+        self.android.set_avds(AVD_1)
+
+    def given_avds(self, *lines):
+        self.android.set_avds(*lines)
+
+    def given_start_poll(self, seconds):
+        """D8's poll runs every `seconds`, not about once a second (the start-poll seam)."""
+        self.seams[START_POLL_SEAM] = str(seconds)
+
+    def given_avd_list_limit(self, seconds):
+        """An `emulator -list-avds` still running after `seconds`, not 60, is given up (the
+        AVD-list-limit seam)."""
+        self.seams[AVD_LIST_LIMIT_SEAM] = str(seconds)
+
+    def given_running_emulator(self, avd=AVD_1, console_port=CONSOLE_PORT, adb_server_port=ADB_SERVER_PORT):
+        """A fake emulator of `avd` already running on `console_port` behind `adb_server_port`, as
+        an earlier `acquire` would have left it, its start time readable as `EMULATOR_STARTED`.
+        Returns its pid."""
+        return self.android.launch(self.env(), avd, console_port, adb_server_port,
+                                   self.scratch / ("given-emulator-%d.log" % console_port))
+
+    def given_held_android_lease(self, owner=OWNER, clock=CLOCK):
+        """`owner` holds slot 11 with its emulator running. Returns (the lease, the emulator's pid)."""
+        pid = self.given_running_emulator()
+        held = android_lease(owner=owner, emulator=emulator_record(pid), clock=clock)
+        return held, pid
+
+    # MARK: When
+
+    def acquire_android(self, owner, *args, env=None):
+        return self.acquire(owner, "--kind", ANDROID_KIND, *args, env=env)
+
+    def start_acquire_android(self, owner, *args, env=None):
+        return self.start_acquire(owner, "--kind", ANDROID_KIND, *args, env=env)
+
+    def wait_until_sdk_blocked(self, operation, process=None):
+        """Waits until a call to `operation` waits on its block; fails at once if `process` has exited."""
+        def is_blocked():
+            if process is not None and process.poll() is not None:
+                self.fail("exited %d before %s was called" % (process.returncode, operation))
+            return self.android.wait_until_blocked(operation, 0)
+        self.wait_until(is_blocked, "%s to be called" % operation, timeout=STEP_WAIT)
+
+    def wait_until_called(self, operation, times, process=None):
+        """Waits until `operation` has been called `times` times; fails at once if `process` has exited."""
+        def is_called():
+            if process is not None and process.poll() is not None:
+                self.fail("exited %d after %d %s calls" % (process.returncode,
+                                                            len(self.android.adb_calls(operation)), operation))
+            return len(self.android.adb_calls(operation)) >= times
+        self.wait_until(is_called, "%d %s calls" % (times, operation), timeout=STEP_WAIT)
+
+    # MARK: Then
+
+    def lock_is_free(self):
+        """Whether the store's lock can be taken at once: no command holds it now."""
+        self.state_dir.mkdir(parents=True, exist_ok=True)
+        with open(str(self.lock_path), "a") as lock:
+            try:
+                fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return False
+            fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
+            return True
+
+    def emulator_log(self, slot=ANDROID_SLOT):
+        """`emulator-slot-<slot>.log` in the state directory (D8)."""
+        return self.state_dir / ("emulator-slot-%d.log" % slot)
+
+    # MARK: Starts that fail, stops that will not end
+
+    def given_start_limit(self, seconds):
+        """A start not usable after `seconds`, not 180, fails (the start-limit seam)."""
+        self.seams[START_LIMIT_SEAM] = str(seconds)
+
+    def given_stop_exit_wait(self, seconds):
+        """A stop waits `seconds`, not 60, for the emulator to end after `emu kill` (the exit-wait seam)."""
+        self.seams[STOP_EXIT_WAIT_SEAM] = str(seconds)
+
+    def given_adb_limit(self, seconds):
+        """Each `adb` call, the save included, is given up after `seconds` (the adb-limit seam)."""
+        self.seams[ADB_LIMIT_SEAM] = str(seconds)
+
+    def given_stop_limit(self, seconds):
+        """One whole stop ends inside `seconds`, not 120 (the stop-limit seam)."""
+        self.seams[STOP_LIMIT_SEAM] = str(seconds)
+
+    def given_start_abandoned_age(self, seconds):
+        """A `starting` lease whose `starting_at` is more than `seconds` old, not 300, is abandoned
+        (the abandoned-start-age seam)."""
+        self.seams[START_ABANDONED_AGE_SEAM] = str(seconds)
+
+    def started_emulator_pid(self):
+        """The pid of the one emulator the tool has started in this test."""
+        launched = self.android.launched_pids()
+        self.assertEqual(1, len(launched), "emulators the tool started: %r" % (launched,))
+        return launched[0]
+
+    def has_ended(self, pid):
+        """Whether the fake emulator `pid` has ended. One the tool started may still be coming up,
+        so this first waits until it is either up or gone, never on a fixed sleep."""
+        self.wait_until(lambda: self.android.is_running(pid) or not process_exists(pid),
+                        "emulator %d to come up or end" % pid, timeout=STEP_WAIT)
+        return not self.android.is_running(pid)
+
+    def has_ended_by_sigkill(self, pid):
+        """Whether the fake emulator `pid` has ended, and not by `emu kill` or a signal it could catch
+        and save on: by `SIGKILL`."""
+        return self.has_ended(pid) and self.android.ended_by(pid) is None
+
+
+# MARK: - Run with emulators
+
+# Short enough that no run waits out D9's 180 s start or D10's 120 s stop.
+RUN_START_LIMIT = 15
+RUN_ADB_LIMIT = 10
+RUN_STOP_LIMIT = 15
+RUN_STOP_EXIT_WAIT = 5
+STOP_OPERATIONS = (SNAPSHOT_SAVE, EMU_KILL, KILL_SERVER)
+
+
+def two_android_rows():
+    """Slot 1 `Example Sim 1`; slot 11 `Example_AVD_1` on console port 5600 behind adb server 5701;
+    slot 12 `Example_AVD_2` on 5602 behind 5702."""
+    return [row(SIM_SLOT, SIM_NAME), android_row(11, AVD_1, 5600, 5701), android_row(12, AVD_2, 5602, 5702)]
+
+
+class AndroidRunTestCase(AndroidTestCase):
+    """`AndroidTestCase` with the start, `adb`, stop and exit-wait limits short through their seams,
+    and a probe, `self.probe`, to hand to `run`."""
+
+    def setUp(self):
+        super().setUp()
+        self.given_start_limit(RUN_START_LIMIT)
+        self.given_adb_limit(RUN_ADB_LIMIT)
+        self.given_stop_limit(RUN_STOP_LIMIT)
+        self.given_stop_exit_wait(RUN_STOP_EXIT_WAIT)
+        self.probe = self.given_probe()
+
+    def given_two_android_rows(self):
+        """`two_android_rows()`, the simulator and both AVDs listed, all free."""
+        self.given_spec(two_android_rows())
+        self.given_devices(sim(SIM_NAME, 1))
+        self.given_avds(AVD_1, AVD_2)
+
+    def run_android(self, *args, env=None):
+        """`robolease run --spec <the scratch spec> --kind android-emulator <args>`, waited for."""
+        return self.robolease_run("--kind", ANDROID_KIND, *args, env=env)
+
+    def start_run_android(self, *args):
+        """`robolease run --spec <the scratch spec> --kind android-emulator <args>`, started and not
+        waited for; its pid is the wrapper's."""
+        return self.start_robolease_run("--kind", ANDROID_KIND, *args)
+
+    def wait_until_command_started(self, process):
+        """Waits until the run's command, `self.probe`, has started; fails at once if the wrapper
+        `process` has exited first."""
+        def has_started():
+            if self.probe.has_started():
+                return True
+            if process.poll() is not None:
+                self.fail("the run exited %d before its command started" % process.returncode)
+            return False
+        self.wait_until(has_started, "the run's command to start", timeout=STEP_WAIT)
+
+    def stop_calls_on(self, port):
+        """The save, `emu kill` and `kill-server` calls on adb server `port` (text), in short, oldest first."""
+        return calls_in_short([call for call in self.android.adb_calls()
+                               if call["operation"] in STOP_OPERATIONS and call["port"] == port])

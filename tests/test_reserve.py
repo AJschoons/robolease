@@ -102,6 +102,7 @@ class ReservedSlotInStatus(ReservePool):
             "slot": 2, "kind": "ios-simulator", "name": "Example Sim 2", "model": "iPhone 17 Pro",
             "runtime": "iOS 27.2", "state": "reserved", "device_id": device_id(2), "booted": True,
             "owner": None, "folder": None, "evidence": None, "note": "demo run", "reserved_at": AN_HOUR_AGO,
+            "serial": None, "adb_server_port": None,
         }), (status["schema"], slot_entry(status, 2)))
 
     def test_shows_slot_1_free_with_null_note_and_reserved_at__beside_a_reserved_slot_2(self):
@@ -113,6 +114,7 @@ class ReservedSlotInStatus(ReservePool):
             "slot": 1, "kind": "ios-simulator", "name": "Example Sim 1", "model": "iPhone 17 Pro",
             "runtime": "iOS 27.2", "state": "free", "device_id": device_id(1), "booted": False,
             "owner": None, "folder": None, "evidence": None, "note": None, "reserved_at": None,
+            "serial": None, "adb_server_port": None,
         }, slot_entry(status, 1))
 
     def test_prints_reserved_the_note_and_the_local_minute_it_was_reserved_on_slot_2s_line__in_status(self):

@@ -5,7 +5,7 @@ import fcntl
 import os
 
 from robolease import broker, files
-from robolease.drivers import ios_device, ios_simulator
+from robolease.drivers import android_emulator, ios_device, ios_simulator
 
 SCHEMA = 1
 STORE_NAME = "leases.json"
@@ -54,12 +54,13 @@ def _read(path):
     if not files.has_schema(document, SCHEMA) or not isinstance(document.get("leases"), list):
         raise files.Unreadable(path, "not a version %d lease store" % SCHEMA)
     leases = document["leases"]
-    if not all(broker.is_lease(lease) and _has_its_kinds_runtime(lease) for lease in leases):
+    if not all(broker.is_lease(lease) and _fits_its_kind(lease) for lease in leases):
         raise files.Unreadable(path, "holds a lease that is not the version %d shape" % broker.LEASE_SCHEMA)
     if _has_repeat(lease["slot"] for lease in leases):
         raise files.Unreadable(path, "holds more than one lease on a slot")
     waiters = document.get("waiters", [])
-    if not isinstance(waiters, list) or not all(broker.is_ticket(ticket) and _is_of_a_kind(ticket) for ticket in waiters):
+    if not isinstance(waiters, list) or not all(broker.is_ticket(ticket) and _ticket_fits_its_kind(ticket)
+                                                for ticket in waiters):
         raise files.Unreadable(path, "holds a queue that is not the version %d shape" % broker.TICKET_SCHEMA)
     if _has_repeat(ticket["ticket"] for ticket in waiters):
         raise files.Unreadable(path, "holds more than one ticket with one value")
@@ -71,16 +72,26 @@ def _read(path):
     return leases, waiters, reservations
 
 
-def _has_its_kinds_runtime(lease):
-    """A device lease's runtime is null; every other lease's is text."""
-    return (lease["runtime"] is None) == (lease["kind"] == ios_device.KIND)
+def _fits_its_kind(lease):
+    """An emulator lease has a null runtime and the emulator fields (`android_emulator.LEASE_FIELDS`);
+    a device lease has a null runtime and is only ever `held`; a simulator lease has a text runtime;
+    neither is `starting` or has any of those fields."""
+    if lease["kind"] == android_emulator.KIND:
+        return (lease.get("runtime", False) is None and android_emulator.is_lease_part(lease)
+                and (lease["emulator"] is None or broker.is_start_time(lease["emulator"]["started"])))
+    if lease["kind"] == ios_device.KIND:
+        has_its_runtime = lease.get("runtime", False) is None and lease["state"] == broker.HELD
+    else:
+        has_its_runtime = isinstance(lease.get("runtime"), str)
+    return (has_its_runtime and lease["state"] != broker.STARTING
+            and not any(field in lease for field in android_emulator.LEASE_FIELDS))
 
 
-def _is_of_a_kind(ticket):
-    """A ticket waits for a kind this store knows: a device ticket's runtime is null, a simulator
-    ticket's is text; one stored with no kind waits for simulators."""
+def _ticket_fits_its_kind(ticket):
+    """A ticket waits for a kind this store knows: an emulator or device ticket's runtime is null, a
+    simulator ticket's is text; one stored with no kind waits for simulators."""
     kind = broker.ticket_kind(ticket, ios_simulator.KIND)
-    if kind == ios_device.KIND:
+    if kind in (android_emulator.KIND, ios_device.KIND):
         return ticket["runtime"] is None
     return kind == ios_simulator.KIND and ticket["runtime"] is not None
 

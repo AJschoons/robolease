@@ -18,13 +18,14 @@ from tests.lease_harness import (
 FORMATS_UNAVAILABLE = {"slot": 20, "kind": "ios-device", "name": "Example Phone", "model": None, "runtime": None,
                        "state": "unavailable", "reason": "not connected", "device_id": "00000000-1111111111111111",
                        "booted": None, "owner": None, "folder": None, "evidence": None, "note": None,
-                       "reserved_at": None}
+                       "reserved_at": None, "serial": None, "adb_server_port": None}
 # The same entry for a usable device no one holds: `state` `free`, `reason` null (check 7).
 FORMATS_FREE = dict(FORMATS_UNAVAILABLE, state="free", reason=None)
 # Slot 1's entry at the base, 8e3fa4f (`broker.slot_entry`): a listed, shut-down, free simulator.
 BASE_SLOT_1 = {"slot": 1, "kind": "ios-simulator", "name": "Example Sim 1", "model": "iPhone 17 Pro",
                "runtime": "iOS 27.2", "state": "free", "device_id": "00000000-0000-0000-0000-000000000001",
-               "booted": False, "owner": None, "folder": None, "evidence": None, "note": None, "reserved_at": None}
+               "booted": False, "owner": None, "folder": None, "evidence": None, "note": None, "reserved_at": None,
+               "serial": None, "adb_server_port": None}
 
 # `status --json` and `status` at the base, 8e3fa4f, for `SimulatorOnlyPool`'s Given: `broker.report`
 # and `cli.status_text`, with the key order `json.dumps` keeps.
@@ -32,11 +33,11 @@ BASE_STATUS_JSON = (
     '{"schema": 1, "source": "simctl", "slots": ['
     '{"slot": 1, "kind": "ios-simulator", "name": "Example Sim 1", "model": "iPhone 17 Pro", "runtime": "iOS 27.2", '
     '"state": "free", "device_id": "00000000-0000-0000-0000-000000000001", "booted": true, "owner": null, '
-    '"folder": null, "evidence": null, "note": null, "reserved_at": null}, '
+    '"folder": null, "evidence": null, "note": null, "reserved_at": null, "serial": null, "adb_server_port": null}, '
     '{"slot": 2, "kind": "ios-simulator", "name": "Example Sim 2", "model": "iPhone 17 Pro", "runtime": "iOS 27.2", '
     '"state": "leased", "device_id": "00000000-0000-0000-0000-000000000002", "booted": false, '
     '"owner": "session-def", "folder": "app", "evidence": {"type": "ttl", "seconds": 43200}, "note": null, '
-    '"reserved_at": null}], "reaped": [], "waiting": []}\n'
+    '"reserved_at": null, "serial": null, "adb_server_port": null}], "reaped": [], "waiting": []}\n'
 )
 BASE_STATUS_TEXT = (
     "slot 1  Example Sim 1  iPhone 17 Pro  iOS 27.2  free  booted  00000000-0000-0000-0000-000000000001\n"

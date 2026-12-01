@@ -21,18 +21,20 @@ class Interrupted(Exception):
 
 class Signals:
     """`SIGINT`, `SIGTERM` and `SIGHUP` raise `Interrupted` until the command starts, are passed
-    to it while it runs, and are let go by while leases are given back. One the wrapper's parent
-    set to be ignored stays ignored."""
+    to it while it runs, and are let go by while leases are given back; the last one let go is kept
+    in `missed`. One the wrapper's parent set to be ignored stays ignored."""
 
     def __init__(self):
         self.command = None
         self.is_giving_back = False
+        self.missed = None
         for number in PASSED_ON:
             if signal.getsignal(number) != signal.SIG_IGN:
                 signal.signal(number, self._receive)
 
     def _receive(self, number, _frame):
         if self.is_giving_back:
+            self.missed = number
             return
         if self.command is not None:
             self.command.send_signal(number)
@@ -55,7 +57,7 @@ class Signals:
         """The command, started; from here on a signal is passed to it."""
         with self.held():
             # The child inherits the blocked mask; it gets the signals back before it execs.
-            self.command = subprocess.Popen(argv, env=env, preexec_fn=_unblock_passed_on)
+            self.command = subprocess.Popen(argv, env=env, preexec_fn=unblock_passed_on)
         return self.command
 
     def wait(self, renew, renew_every):
@@ -71,7 +73,7 @@ class Signals:
         return status_of(returncode)
 
 
-def _unblock_passed_on():
+def unblock_passed_on():
     signal.pthread_sigmask(signal.SIG_UNBLOCK, PASSED_ON)
 
 

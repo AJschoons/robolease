@@ -18,11 +18,13 @@ Every `robolease-015-clear-keep` row of §5 verified on 2026-11-27 on a branch b
 Every `robolease-006-reserve` row of §5 verified on 2026-11-27 on a branch based at a6d2ce7.
 The Android real-device rules of §7, and the emulator trap of §12, verified on 2026-11-27 on a
 branch based at a82e4a1; the rule on an `adb` client of another version is read, not run.
+Every `robolease-010-android-lease` and `robolease-021-android-rebase` row of §5 verified on
+2026-11-30 on a branch based at 70cb7cf.
 Every `robolease-017-dogfood-fixes` row of §5, and the install-forms, `converge --check` and
 retired-runtimes rows it changed, verified on 2026-11-28 on a branch based at 8c1c234.
 The two lock sentences of §7, rewritten by `robolease-018-parallel-ios-followup`, read against the
-launcher's lock loop on 2026-11-29 on a branch based at 3648fa3; nothing has run the Android take
-and release. The iOS take ran on 2026-11-29 on that branch. The `simctl` rule of §7 rests
+launcher's lock loop on 2026-11-29 on a branch based at 3648fa3. `robolease-010-android-lease`'s
+session took and released the Android lock. The iOS take ran on 2026-11-29 on that branch. The `simctl` rule of §7 rests
 on `robolease-016-parallel-ios`, which ran `simctl` cycles at once on separately leased scratch
 devices, and on that branch's spike, which ran one such cycle in each mixed round beside builds and
 tests.
@@ -220,6 +222,38 @@ adds its row:
 | `run --slot`, `status` and the guard beside on-request slots | `/usr/bin/python3 -m unittest tests.test_on_request_run_status` | `robolease-019-on-request-slots` |
 | The maintainer's verbs on an on-request slot | `/usr/bin/python3 -m unittest tests.test_on_request_admin` | `robolease-019-on-request-slots` |
 | The guard: a here-document body that is only data | `/usr/bin/python3 -m unittest tests.test_guard_heredoc` | `robolease-022-guard-heredoc` |
+| The Android row's form | `/usr/bin/python3 -m unittest tests.test_android_spec_row` | `robolease-010-android-lease` |
+| `--kind` | `/usr/bin/python3 -m unittest tests.test_android_kind` | `robolease-010-android-lease` |
+| An AVD's membership and the AVD listing | `/usr/bin/python3 -m unittest tests.test_android_membership` | `robolease-010-android-lease` |
+| Starting an emulator | `/usr/bin/python3 -m unittest tests.test_android_start` | `robolease-010-android-lease` |
+| Stopping an emulator on `release` | `/usr/bin/python3 -m unittest tests.test_android_stop` | `robolease-010-android-lease` |
+| `status` on an emulator slot | `/usr/bin/python3 -m unittest tests.test_android_status` | `robolease-010-android-lease` |
+| Where the Android SDK is | `/usr/bin/python3 -m unittest tests.test_android_sdk` | `robolease-010-android-lease` |
+| `robolease-admin` on an emulator slot | `/usr/bin/python3 -m unittest tests.test_android_admin` | `robolease-010-android-lease` |
+| A start that fails | `/usr/bin/python3 -m unittest tests.test_android_failed_start` | `robolease-010-android-lease` |
+| A start cut short by a signal or a force release | `/usr/bin/python3 -m unittest tests.test_android_start_cut_short` | `robolease-010-android-lease` |
+| A stop's limits | `/usr/bin/python3 -m unittest tests.test_android_stop_limits` | `robolease-010-android-lease` |
+| Reaping an emulator lease | `/usr/bin/python3 -m unittest tests.test_android_reaping` | `robolease-010-android-lease` |
+| An abandoned start | `/usr/bin/python3 -m unittest tests.test_android_abandoned_start` | `robolease-010-android-lease` |
+| The owner asks again | `/usr/bin/python3 -m unittest tests.test_android_owner_asks_again` | `robolease-010-android-lease` |
+| `run` with emulators | `/usr/bin/python3 -m unittest tests.test_android_run` | `robolease-010-android-lease` |
+| `run`: a start that fails | `/usr/bin/python3 -m unittest tests.test_android_run_failed_start` | `robolease-010-android-lease` |
+| `run`: waiting starts do not age | `/usr/bin/python3 -m unittest tests.test_android_run_waiting_starts` | `robolease-010-android-lease` |
+| A grant does not age while its command stops abandoned leases | `/usr/bin/python3 -m unittest tests.test_android_grant_during_stops` | `robolease-010-android-lease` |
+| Other runs and the Android variables | `/usr/bin/python3 -m unittest tests.test_android_run_other_runs` | `robolease-010-android-lease` |
+| A killed wrapper's emulator | `/usr/bin/python3 -m unittest tests.test_android_run_killed` | `robolease-010-android-lease` |
+| Waiting for an emulator, and tickets' kind | `/usr/bin/python3 -m unittest tests.test_android_wait` | `robolease-010-android-lease` |
+| The Android facts in `rules` | `/usr/bin/python3 -m unittest tests.test_android_instructions` | `robolease-010-android-lease` |
+| A row of each kind, and `on_request` on an Android row | `/usr/bin/python3 -m unittest tests.test_three_kind_row` | `robolease-021-android-rebase` |
+| A kind request never gets an on-request Android slot | `/usr/bin/python3 -m unittest tests.test_android_on_request_kind` | `robolease-021-android-rebase` |
+| `--slot` on an Android slot | `/usr/bin/python3 -m unittest tests.test_android_slot_request` | `robolease-021-android-rebase` |
+| The owner asks again for an Android slot | `/usr/bin/python3 -m unittest tests.test_android_slot_owner_again` | `robolease-021-android-rebase` |
+| The queue across three kinds | `/usr/bin/python3 -m unittest tests.test_three_kind_queue` | `robolease-021-android-rebase` |
+| `run` and `release` across three kinds | `/usr/bin/python3 -m unittest tests.test_three_kind_run_release` | `robolease-021-android-rebase` |
+| `status` across three kinds | `/usr/bin/python3 -m unittest tests.test_three_kind_status` | `robolease-021-android-rebase` |
+| Reaping across three kinds | `/usr/bin/python3 -m unittest tests.test_three_kind_reaping` | `robolease-021-android-rebase` |
+| The maintainer's verbs and the guard across three kinds | `/usr/bin/python3 -m unittest tests.test_three_kind_admin` | `robolease-021-android-rebase` |
+| Three kinds in `rules`, the help and the two texts | `/usr/bin/python3 -m unittest tests.test_three_kind_rules` | `robolease-021-android-rebase` |
 | Personal-details check, whole tree | `/usr/bin/python3 tools/check_personal_details.py`; the runner also runs it with `--commits main..HEAD` | `robolease-000-bootstrap` |
 
 - **Verdict lines**: `Ran N tests in …` then `OK`, or `FAILED (failures=F, errors=E)`; exit code

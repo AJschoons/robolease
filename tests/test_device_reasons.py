@@ -17,7 +17,7 @@ from tests.lease_harness import (
 FORMATS_UNAVAILABLE = {"slot": 20, "kind": "ios-device", "name": "Example Phone", "model": None, "runtime": None,
                        "state": "unavailable", "reason": "not connected", "device_id": "00000000-1111111111111111",
                        "booted": None, "owner": None, "folder": None, "evidence": None, "note": None,
-                       "reserved_at": None}
+                       "reserved_at": None, "serial": None, "adb_server_port": None}
 
 
 class PhoneAndSimPool(LeaseTestCase):

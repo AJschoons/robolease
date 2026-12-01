@@ -4,17 +4,20 @@ import json
 import math
 
 from robolease import files
-from robolease.drivers import ios_device, ios_simulator
+from robolease.drivers import android_emulator, ios_device, ios_simulator
 
 SCHEMA = 1
-KINDS = (ios_simulator.KIND, ios_device.KIND)
+KINDS = (ios_simulator.KIND, ios_device.KIND, android_emulator.KIND)
 TEXT_FIELDS = ("name", "model", "runtime")
-SIMULATOR_ONLY_FIELDS = ("model", "runtime", "runtime_id", "on_request")
+SIMULATOR_ONLY_FIELDS = ("model", "runtime", "runtime_id")
+PORT_FIELDS = ("console_port", "adb_server_port")
 
-# `runtime_id` is None for a row matched by its runtime's name alone. A device row has `udid` and
-# None for `model`, `runtime` and `runtime_id`; a simulator row has None for `udid`. `on_request` is
-# True for a slot only `--slot N` leases, and always False on a device row.
-Row = collections.namedtuple("Row", "slot kind name model runtime runtime_id udid on_request")
+# `runtime_id` is None for a row matched by its runtime's name alone. A simulator row has None for
+# `udid` and the two ports; a device row has `udid` and None for `model`, `runtime`, `runtime_id` and
+# the ports; an emulator row has the two ports and None for the rest. `on_request` is True for a slot
+# only `--slot N` leases, and always False on a device row.
+Row = collections.namedtuple("Row", "slot kind name model runtime runtime_id udid on_request console_port "
+                                    "adb_server_port")
 # `bloat_gb` is None when the spec has no size limit.
 Spec = collections.namedtuple("Spec", "path default_runtime rows bloat_gb")
 
@@ -42,6 +45,8 @@ def load(path):
     rows.sort(key=lambda row: row.slot)
     _refuse_a_shared_name(path, rows)
     _refuse_a_shared_udid(path, rows)
+    for field in PORT_FIELDS:
+        _refuse_a_shared_port(path, rows, field)
     return Spec(path, document["default_runtime"], rows, bloat_gb)
 
 
@@ -69,6 +74,14 @@ def _refuse_a_shared_udid(path, rows):
                                    % ", ".join(str(slot) for slot in slots))
 
 
+def _refuse_a_shared_port(path, rows, field):
+    ports = collections.Counter(getattr(row, field) for row in rows if getattr(row, field) is not None)
+    for row in rows:
+        if getattr(row, field) is not None and ports[getattr(row, field)] > 1:
+            raise files.Unreadable(path, "the row with slot %d, name %s: its %s is on another row too"
+                                   % (row.slot, _shown(row.name), field))
+
+
 def _row(path, entry):
     if not isinstance(entry, dict):
         raise files.Unreadable(path, "a devices entry is not an object")
@@ -79,30 +92,56 @@ def _row(path, entry):
         raise files.Unreadable(path, "%s: kind is not one of %s" % (where, ", ".join(KINDS)))
     if entry["kind"] == ios_device.KIND:
         return _device_row(path, entry, where)
-    if "udid" in entry:
-        raise files.Unreadable(path, "%s: an %s row carries no udid" % (where, ios_simulator.KIND))
+    if entry["kind"] == android_emulator.KIND:
+        return _emulator_row(path, entry, where)
+    _refuse_fields(path, entry, where, ("udid",) + PORT_FIELDS)
     for field in TEXT_FIELDS:
         if not _is_text(entry.get(field)):
             raise files.Unreadable(path, "%s: no %s" % (where, field))
     runtime_id = entry.get("runtime_id")
     if "runtime_id" in entry and not (isinstance(runtime_id, str) and ios_simulator.is_identifier(runtime_id)):
         raise files.Unreadable(path, "%s: runtime_id is not 1 to 128 characters from A-Z a-z 0-9 . _ -" % where)
+    return Row(entry["slot"], entry["kind"], entry["name"], entry["model"], entry["runtime"], runtime_id, None,
+               _on_request(path, entry, where), None, None)
+
+
+def _on_request(path, entry, where):
     on_request = entry.get("on_request", False)
     if not isinstance(on_request, bool):
         raise files.Unreadable(path, "%s: on_request is not true or false" % where)
-    return Row(entry["slot"], entry["kind"], entry["name"], entry["model"], entry["runtime"], runtime_id, None,
-               on_request)
+    return on_request
 
 
 def _device_row(path, entry, where):
     if not _is_text(entry.get("name")):
         raise files.Unreadable(path, "%s: no name" % where)
-    for field in SIMULATOR_ONLY_FIELDS:
-        if field in entry:
-            raise files.Unreadable(path, "%s: an %s row carries no %s" % (where, ios_device.KIND, field))
+    _refuse_fields(path, entry, where, SIMULATOR_ONLY_FIELDS + ("on_request",) + PORT_FIELDS)
     if not ios_device.is_udid(entry.get("udid")):
         raise files.Unreadable(path, "%s: udid is not 1 to 64 characters from A-Z a-z 0-9 -" % where)
-    return Row(entry["slot"], entry["kind"], entry["name"], None, None, None, entry["udid"], False)
+    return Row(entry["slot"], entry["kind"], entry["name"], None, None, None, entry["udid"], False, None, None)
+
+
+def _emulator_row(path, entry, where):
+    if not android_emulator.is_name(entry.get("name")):
+        raise files.Unreadable(path, "%s: name is not 1 to 64 characters from A-Z a-z 0-9 . _ -" % where)
+    _refuse_fields(path, entry, where, SIMULATOR_ONLY_FIELDS + ("udid",))
+    if not android_emulator.is_console_port(entry.get("console_port")):
+        raise files.Unreadable(path, "%s: console_port is not an even whole number from %d to %d" % (
+            where, android_emulator.FIRST_CONSOLE_PORT, android_emulator.LAST_CONSOLE_PORT))
+    if not android_emulator.is_server_port(entry.get("adb_server_port")):
+        raise files.Unreadable(path, "%s: adb_server_port is not a whole number from %d to %d, outside %d and %d to %d"
+                               % (where, android_emulator.LOWEST_SERVER_PORT, android_emulator.HIGHEST_SERVER_PORT,
+                                  android_emulator.DEFAULT_SERVER_PORT, android_emulator.RESERVED_PORTS[0],
+                                  android_emulator.RESERVED_PORTS[-1]))
+    return Row(entry["slot"], entry["kind"], entry["name"], None, None, None, None,
+               _on_request(path, entry, where), entry["console_port"], entry["adb_server_port"])
+
+
+def _refuse_fields(path, entry, where, fields):
+    """Raises `files.Unreadable` naming the row when `entry` carries any of `fields`, which its kind has not."""
+    for field in fields:
+        if field in entry:
+            raise files.Unreadable(path, "%s: an %s row carries no %s" % (where, entry["kind"], field))
 
 
 def _is_size_limit(value):

@@ -20,7 +20,7 @@ def missing_slot(slot, name, runtime="iOS 27.2", model="iPhone 17 Pro"):
     """A slot no device matched: no device, no holder."""
     return {"slot": slot, "kind": "ios-simulator", "name": name, "model": model, "runtime": runtime,
             "state": "missing", "device_id": None, "booted": None, "owner": None, "folder": None,
-            "evidence": None, "note": None, "reserved_at": None}
+            "evidence": None, "note": None, "reserved_at": None, "serial": None, "adb_server_port": None}
 
 
 def parsed(result):
@@ -81,6 +81,7 @@ class StatusJsonEntries(TwoRowPool):
             "slot": 1, "kind": "ios-simulator", "name": "Example Sim 1", "model": "iPhone 17 Pro",
             "runtime": "iOS 27.2", "state": "free", "device_id": device_id(1), "booted": True,
             "owner": None, "folder": None, "evidence": None, "note": None, "reserved_at": None,
+            "serial": None, "adb_server_port": None,
         }, status["slots"][0])
 
     def test_shows_a_leased_slot_with_owner_folder_and_evidence__for_a_held_lease(self):
@@ -94,7 +95,7 @@ class StatusJsonEntries(TwoRowPool):
             "slot": 2, "kind": "ios-simulator", "name": "Example Sim 2", "model": "iPhone 17 Pro",
             "runtime": "iOS 27.2", "state": "leased", "device_id": device_id(2), "booted": False,
             "owner": OTHER_OWNER, "folder": "app", "evidence": {"type": "ttl", "seconds": 43200},
-            "note": None, "reserved_at": None,
+            "note": None, "reserved_at": None, "serial": None, "adb_server_port": None,
         }, status["slots"][1])
 
     def test_shows_missing_with_no_device__when_slot_1s_only_namesake_misses_the_row(self):
@@ -126,6 +127,7 @@ class StatusJsonEntries(TwoRowPool):
             "slot": 1, "kind": "ios-simulator", "name": "Example Sim 1", "model": "iPhone 17 Pro",
             "runtime": "iOS 27.2", "state": "ambiguous", "device_id": None, "booted": None,
             "owner": None, "folder": None, "evidence": None, "note": None, "reserved_at": None,
+            "serial": None, "adb_server_port": None,
         }, status["slots"][0])
 
     def test_shows_the_device_free_and_not_booted__for_a_device_shutting_down_or_booting(self):
@@ -322,7 +324,7 @@ class OneLeasePerDeviceInStatus(LeaseTestCase):
                     "slot": 3, "kind": "ios-simulator", "name": "Example Sim 1", "model": "iPhone 17 Pro",
                     "runtime": "iOS 27.2", "state": shown, "device_id": device_id(1), "booted": False,
                     "owner": OTHER_OWNER, "folder": "app", "evidence": {"type": "ttl", "seconds": 43200},
-                    "note": None, "reserved_at": None,
+                    "note": None, "reserved_at": None, "serial": None, "adb_server_port": None,
                 }, status["slots"][1])
 
 

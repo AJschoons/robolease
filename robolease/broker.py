@@ -15,6 +15,7 @@ DEFAULT_TIME_LIMIT_SECONDS = 43200
 
 HELD = "held"
 RELEASING = "releasing"
+STARTING = "starting"
 FREE = "free"
 LEASED = "leased"
 MISSING = "missing"
@@ -34,6 +35,8 @@ OWNER_GONE = "owner-gone"
 EXPIRED = "expired"
 RELEASE_ABANDONED = "release-abandoned"
 RELEASE_ABANDONED_AFTER_SECONDS = 120
+START_ABANDONED = "start-abandoned"
+START_ABANDONED_AFTER_SECONDS = 300
 TICKET_KEPT_UNPOLLED_SECONDS = 30
 
 OWNER_FORM = re.compile(r"[A-Za-z0-9._:-]{1,128}")
@@ -52,6 +55,7 @@ Exhausted = collections.namedtuple("Exhausted", "runtime ahead")
 Unmeetable = collections.namedtuple("Unmeetable", "runtime leasable")
 DefaultRuntimeAbsent = collections.namedtuple("DefaultRuntimeAbsent", "runtime")
 Unavailable = collections.namedtuple("Unavailable", "slots")
+StillStarting = collections.namedtuple("StillStarting", "slot")
 
 
 def resolve(rows, devices):
@@ -92,10 +96,6 @@ def is_hardware(row):
     return row.udid is not None
 
 
-def is_hardware_lease(lease):
-    return lease["runtime"] is None
-
-
 def of_kind(slots, kind):
     return [slot for slot in slots if slot.row.kind == kind]
 
@@ -107,9 +107,9 @@ def with_reservations(slots, reservations):
 
 
 def matches(row, device):
-    """Whether `device` is `row`'s by name, model and runtime name, and by runtime identifier
+    """Whether `device` is `row`'s by kind, name, model and runtime name, and by runtime identifier
     when the row names one."""
-    return ((device.name, device.model, device.runtime) == (row.name, row.model, row.runtime)
+    return ((device.kind, device.name, device.model, device.runtime) == (row.kind, row.name, row.model, row.runtime)
             and row.runtime_id in (None, device.runtime_id))
 
 
@@ -149,7 +149,7 @@ def state_of(slot, leases):
     lease = lease_of(slot, leases)
     if lease is None:
         return FREE
-    return RELEASING if lease["state"] == RELEASING else LEASED
+    return {RELEASING: RELEASING, STARTING: STARTING}.get(lease["state"], LEASED)
 
 
 def folder_of(cwd):
@@ -167,16 +167,17 @@ def pid_evidence(pid, started):
 
 
 def is_lease(value):
-    """Whether a stored lease has the version-1 shape: every field present, with its type."""
+    """Whether a stored lease has the version-1 shape: every field present, with its type. A lease
+    of a device that is started for it may be starting, and the caller checks its own fields."""
     if not isinstance(value, dict) or not all(isinstance(value.get(field), str) for field in LEASE_TEXTS):
-        return False
-    if not isinstance(value.get("runtime"), str) and not (value.get("runtime", False) is None and value.get("state") == HELD):
         return False
     if not all(is_integer(value.get(field)) for field in LEASE_INTEGERS):
         return False
     releasing_at = value.get("releasing_at", False)
-    is_settled = (value.get("state") == HELD and releasing_at is None) or (
+    is_settled = (value.get("state") in (HELD, STARTING) and releasing_at is None) or (
         value.get("state") in (HELD, RELEASING) and is_integer(releasing_at))
+    if value.get("state") == STARTING and not is_integer(value.get("starting_at")):
+        return False
     return (value["schema"] == LEASE_SCHEMA and is_settled and is_owner(value["owner"])
             and is_evidence(value.get("evidence")))
 
@@ -272,41 +273,57 @@ def ahead_of(waiters, value):
     return queue[:values.index(value)] if value in values else queue
 
 
-def reap(slots, leases, now, owner_is_gone, spared_owner, finishes_abandoned):
+def reap(slots, leases, now, is_gone, spared_owner, finishes_abandoned, start_abandoned_after):
     """Drops from `leases` every lease for the first reason that applies, in the order vanished,
-    owner gone, expired; a releasing lease only as vanished. `owner_is_gone(pid, started)` answers
-    for pid evidence. The held lease of `spared_owner`, the caller, is dropped only as vanished:
-    the caller is there to renew it.
-    An abandoned release is never dropped here: when `finishes_abandoned` it is stamped releasing
-    now and reported, for the caller to shut its device down and then remove it; otherwise it is
-    left as it is. Never shuts a device down. Returns the `status --json` entries of the leases
-    reaped, and the abandoned leases stamped."""
+    owner gone, expired; a releasing lease only as vanished, a starting one only as vanished or
+    abandoned. `is_gone(pid, started)` answers for pid evidence and for a lease's emulator. The
+    held lease of `spared_owner`, the caller, is dropped only as vanished: the caller is there to
+    renew it.
+    An abandoned release, and a reaped lease whose emulator is not provably gone, is never dropped
+    here: when `finishes_abandoned` it is stamped releasing now and reported, for the caller to
+    stop its device and then remove it; otherwise it is left as it is and not reported. Never
+    shuts a device down. Returns the `status --json` entries of the leases reaped, and the leases
+    stamped."""
     reaped = []
     abandoned = []
     for lease in list(leases):
-        reason = reason_to_reap(lease, slots, now, owner_is_gone, spared_owner)
-        if reason == RELEASE_ABANDONED:
+        reason = reason_to_reap(lease, slots, now, is_gone, spared_owner, start_abandoned_after)
+        if reason is None:
+            continue
+        if reason == RELEASE_ABANDONED or (lease["state"] != RELEASING and may_be_running(lease, is_gone)):
             if not finishes_abandoned:
                 continue
-            lease["releasing_at"] = now
+            lease.update(state=RELEASING, releasing_at=now)
             abandoned.append(lease)
-        elif reason is not None:
+        else:
             leases.remove(lease)
-        if reason is not None:
-            reaped.append({"slot": lease["slot"], "owner": lease["owner"], "reason": reason})
+        reaped.append({"slot": lease["slot"], "owner": lease["owner"], "reason": reason})
     return reaped, abandoned
 
 
-def reason_to_reap(lease, slots, now, owner_is_gone, spared_owner):
-    """Why `lease` is reaped, or None. Only a listing of the lease's own kind shows it vanished, and
-    a hardware lease never vanishes: its device going is its holder's to see."""
+def may_be_running(lease, is_gone):
+    """Whether the lease records an emulator of its own that is not provably gone."""
+    emulator = lease.get("emulator")
+    return emulator is not None and not is_gone(emulator["pid"], emulator["started"])
+
+
+def reason_to_reap(lease, slots, now, owner_is_gone, spared_owner, start_abandoned_after):
+    """Why `lease` is reaped, or None. Only a listing of the lease's own kind shows it vanished; a
+    hardware lease never vanishes, its device going being its holder's to see; and a releasing lease
+    whose emulator may be running is never vanished: its release, or the one that finishes it once
+    abandoned, stops that emulator."""
     own_kind = of_kind(slots, lease["kind"])
-    if not is_hardware_lease(lease) and pool_is_known(own_kind) and not any(
+    is_releasing_a_process = lease["state"] == RELEASING and may_be_running(lease, owner_is_gone)
+    is_hardware_kind = any(is_hardware(slot.row) for slot in own_kind)
+    if not is_hardware_kind and pool_is_known(own_kind) and not is_releasing_a_process and not any(
             device.device_id == lease["device_id"] for slot in own_kind for device in slot.matches):
         return VANISHED
     if lease["state"] == RELEASING:
         is_abandoned = now - lease["releasing_at"] > RELEASE_ABANDONED_AFTER_SECONDS
         return RELEASE_ABANDONED if is_abandoned else None
+    if lease["state"] == STARTING:
+        is_abandoned = now - lease["starting_at"] > start_abandoned_after
+        return START_ABANDONED if is_abandoned else None
     if lease["owner"] == spared_owner:
         return None
     evidence = lease["evidence"]
@@ -317,13 +334,14 @@ def reason_to_reap(lease, slots, now, owner_is_gone, spared_owner):
 
 def acquire(kind, default_runtime, slots, leases, owner, runtime, evidence, cwd, now, ahead):
     """Grants `owner` an ordinary slot of `kind` from `slots`, which are that kind's, adding its
-    lease to `leases`. `runtime` is None for a bare acquire. An owner holding several ordinary slots
-    of the kind acts on its lowest-slot held lease whose runtime matches; that renewal is never
-    refused by the queue. A holder asking for another runtime moves: its lowest-slot held lease on an
-    ordinary slot of the kind is removed only once a new one is granted. A lease on an on-request
-    slot is neither renewed nor moved. Whether the default runtime is listed reads every slot.
-    A new slot is never one the tickets `ahead` hold back. Returns Granted, Exhausted, Unmeetable,
-    or DefaultRuntimeAbsent."""
+    lease to `leases`. `runtime` is None for a bare acquire, and `default_runtime` None for a kind
+    that has no runtimes. An owner holding several ordinary slots of the kind acts on its lowest-slot
+    held lease whose runtime matches; that renewal is never refused by the queue. A holder asking for
+    another runtime moves: its lowest-slot held lease on an ordinary slot of the kind is removed only
+    once a new one is granted. A lease on an on-request slot is neither renewed, moved nor counted.
+    Whether the default runtime is listed reads every slot. A new slot is never one the tickets
+    `ahead` hold back, nor given to an owner whose lease of the kind on an ordinary slot is still
+    starting. Returns Granted, StillStarting, Exhausted, Unmeetable, or DefaultRuntimeAbsent."""
     wanted = default_runtime if runtime is None else runtime
     on_request = {slot.row.slot for slot in slots if slot.row.on_request}
     held = [lease for lease in held_leases(leases, owner, None) if lease["kind"] == kind and lease["slot"] not in on_request]
@@ -331,7 +349,11 @@ def acquire(kind, default_runtime, slots, leases, owner, runtime, evidence, cwd,
     if matching:
         matching[0].update(renewed_at=now, evidence=evidence, cwd=cwd)
         return Granted(matching[0])
-    if runtime is None and not lists_default_runtime(default_runtime, slots):
+    starting = [lease for lease in leases if lease["owner"] == owner and lease["kind"] == kind
+                and lease["state"] == STARTING and lease["slot"] not in on_request]
+    if starting:
+        return StillStarting(starting[0]["slot"])
+    if wanted is not None and runtime is None and not lists_default_runtime(default_runtime, slots):
         return DefaultRuntimeAbsent(default_runtime)
     slots = ordinary(slots)
     if not leasable(slots, wanted):
@@ -349,10 +371,11 @@ def acquire(kind, default_runtime, slots, leases, owner, runtime, evidence, cwd,
 def grant(default_runtime, slots, leases, owner, count, runtime, evidence, cwd, now, ahead):
     """Grants `owner` `count` new leases on ordinary slots, all or none, adding them to `leases`; it
     never renews or reuses one `owner` already holds, and never takes a slot the tickets `ahead`
-    hold back. Returns Granted with the leases in slot order, Exhausted, Unmeetable when the
-    ordinary slots could never give `count`, or DefaultRuntimeAbsent, which reads every slot."""
+    hold back. `default_runtime` is None for a kind that has no runtimes. Returns Granted with the
+    leases in slot order, Exhausted, Unmeetable when the ordinary slots could never give `count`, or
+    DefaultRuntimeAbsent, which reads every slot."""
     wanted = default_runtime if runtime is None else runtime
-    if runtime is None and not lists_default_runtime(default_runtime, slots):
+    if wanted is not None and runtime is None and not lists_default_runtime(default_runtime, slots):
         return DefaultRuntimeAbsent(default_runtime)
     slots = ordinary(slots)
     if count > len(leasable(slots, wanted)):
@@ -393,12 +416,16 @@ def acquire_without_runtime(slots, leases, owner, slot_number, evidence, cwd, no
     """Grants `owner` slot `slot_number` from `slots`, which are its kind's, or, when it is None, the
     lowest free hardware slot. An owner holding the slot asked for, or for a kind request any of the
     kind, renews its lowest such lease, usable or not; otherwise the new lease is added beside any
-    the owner holds. A new slot is never one a ticket `ahead` holds back. Returns Granted, Exhausted
-    when a device the request could have is held, reserved or held back, else Unavailable."""
+    the owner holds. An owner whose lease on the slot asked for is still starting is not granted it
+    again. A new slot is never one a ticket `ahead` holds back. Returns Granted, StillStarting,
+    Exhausted when a device the request could have is held, reserved or held back, else Unavailable."""
     renewable = renewable_leases(slots, leases, owner, slot_number)
     if renewable:
         renewable[0].update(renewed_at=now, evidence=evidence, cwd=cwd)
         return Granted(renewable[0])
+    if slot_number is not None and any(lease["owner"] == owner and lease["slot"] == slot_number
+                                       and lease["state"] == STARTING for lease in leases):
+        return StillStarting(slot_number)
     outcome = grant_without_runtime(slots, leases, owner, 1, slot_number, evidence, cwd, now, ahead)
     if isinstance(outcome, Granted):
         return Granted(outcome.lease[0])
@@ -458,7 +485,8 @@ def blocking_count(slots, wanted, ahead):
 
 
 def _carries(runtime, wanted):
-    return wanted.lower() in runtime.lower()
+    """Whether `runtime` contains `wanted`; any runtime does when nothing is wanted."""
+    return wanted is None or wanted.lower() in runtime.lower()
 
 
 def held_leases(leases, owner, slot):
@@ -493,7 +521,9 @@ def is_same_grant(lease, other):
 
 
 def new_lease(slot, owner, evidence, cwd, now):
-    return {
+    """A held lease; for a row with a console port, a starting one that records the port's serial
+    and the row's adb server, its emulator not yet started."""
+    lease = {
         "schema": LEASE_SCHEMA,
         "slot": slot.row.slot,
         "kind": slot.row.kind,
@@ -508,12 +538,17 @@ def new_lease(slot, owner, evidence, cwd, now):
         "state": HELD,
         "releasing_at": None,
     }
+    if slot.row.console_port is not None:
+        lease.update(state=STARTING, starting_at=now, serial="emulator-%d" % slot.row.console_port,
+                     adb_server_port=slot.row.adb_server_port, emulator=None)
+    return lease
 
 
-def report(slots, leases, source, reaped, waiters, default_kind):
-    """The `status --json` object. A ticket stored with no kind waits for `default_kind`."""
+def report(slots, leases, source, reaped, waiters, is_gone, default_kind):
+    """The `status --json` object. `is_gone(pid, started)` answers for a lease's emulator, and a
+    ticket stored with no kind waits for `default_kind`."""
     return {"schema": REPORT_SCHEMA, "source": source,
-            "slots": [slot_entry(slot, leases) for slot in slots], "reaped": reaped,
+            "slots": [slot_entry(slot, leases, is_gone) for slot in slots], "reaped": reaped,
             "waiting": [waiting_entry(ticket, default_kind) for ticket in queue_order(waiters)]}
 
 
@@ -523,12 +558,17 @@ def waiting_entry(ticket, default_kind):
     return entry
 
 
-def slot_entry(slot, leases):
+def slot_entry(slot, leases, is_gone):
     state = state_of(slot, leases)
-    lease = lease_of(slot, leases) if state in (LEASED, RELEASING) else None
+    lease = lease_of(slot, leases) if state in (LEASED, RELEASING, STARTING) else None
     if is_hardware(slot.row):
         return hardware_entry(slot, state, lease)
     device = device_of(slot)
+    reaches = lease is not None and lease["state"] in (HELD, RELEASING) and "serial" in lease
+    booted = None if device is None else device.booted
+    if device is not None and slot.row.console_port is not None:
+        emulator = None if lease is None or lease["state"] != HELD else lease["emulator"]
+        booted = emulator is not None and not is_gone(emulator["pid"], emulator["started"])
     entry = {
         "slot": slot.row.slot,
         "kind": slot.row.kind,
@@ -537,12 +577,14 @@ def slot_entry(slot, leases):
         "runtime": slot.row.runtime,
         "state": state,
         "device_id": None if device is None else device.device_id,
-        "booted": None if device is None else device.booted,
+        "booted": booted,
         "owner": None if lease is None else lease["owner"],
         "folder": None if lease is None else folder_of(lease["cwd"]),
         "evidence": None if lease is None else lease["evidence"],
         "note": None if slot.reservation is None else slot.reservation["note"],
         "reserved_at": None if slot.reservation is None else slot.reservation["reserved_at"],
+        "serial": lease["serial"] if reaches else None,
+        "adb_server_port": lease["adb_server_port"] if reaches else None,
     }
     if slot.row.on_request:
         entry["on_request"] = True
@@ -567,4 +609,6 @@ def hardware_entry(slot, state, lease):
         "evidence": None if lease is None else lease["evidence"],
         "note": None if slot.reservation is None else slot.reservation["note"],
         "reserved_at": None if slot.reservation is None else slot.reservation["reserved_at"],
+        "serial": None,
+        "adb_server_port": None,
     }

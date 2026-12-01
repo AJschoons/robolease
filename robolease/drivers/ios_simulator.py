@@ -14,7 +14,7 @@ DEVICE_ID_FORM = re.compile(r"[A-Za-z0-9-]{1,64}")
 IDENTIFIER_FORM = re.compile(r"[A-Za-z0-9._-]{1,128}")
 
 # `data_path` is the listing's `dataPath`, None when it lists none.
-Device = collections.namedtuple("Device", "device_id name model runtime booted available runtime_id data_path")
+Device = collections.namedtuple("Device", "device_id name model runtime booted available runtime_id data_path kind")
 Runtime = collections.namedtuple("Runtime", "identifier name available")
 DeviceType = collections.namedtuple("DeviceType", "identifier name")
 # `document` is None when the fetch failed; `exited_non_zero` tells the failure worth a retry apart.
@@ -76,6 +76,7 @@ def devices_in(document):
                 available=entry.get("isAvailable") is True,
                 runtime_id=runtime_id,
                 data_path=entry["dataPath"] if isinstance(entry.get("dataPath"), str) else None,
+                kind=KIND,
             ))
     return devices
 

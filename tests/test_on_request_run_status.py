@@ -17,10 +17,10 @@ BASE_JSON = (
     '{"schema": 1, "source": "simctl", "slots": [{"slot": 1, "kind": "ios-simulator", "name": "Example Sim 1", '
     '"model": "iPhone 17 Pro", "runtime": "iOS 27.2", "state": "free", "device_id": '
     '"00000000-0000-0000-0000-000000000001", "booted": false, "owner": null, "folder": null, "evidence": null, '
-    '"note": null, "reserved_at": null}, {"slot": 2, "kind": "ios-simulator", "name": "Example Sim 2", '
+    '"note": null, "reserved_at": null, "serial": null, "adb_server_port": null}, {"slot": 2, "kind": "ios-simulator", "name": "Example Sim 2", '
     '"model": "iPhone 17 Pro", "runtime": "iOS 27.2", "state": "free", "device_id": '
     '"00000000-0000-0000-0000-000000000002", "booted": true, "owner": null, "folder": null, "evidence": null, '
-    '"note": null, "reserved_at": null}], "reaped": [], "waiting": []}\n')
+    '"note": null, "reserved_at": null, "serial": null, "adb_server_port": null}], "reaped": [], "waiting": []}\n')
 BASE_TEXT = ("slot 1  Example Sim 1  iPhone 17 Pro  iOS 27.2  free  shut down  00000000-0000-0000-0000-000000000001\n"
              "slot 2  Example Sim 2  iPhone 17 Pro  iOS 27.2  free  booted  00000000-0000-0000-0000-000000000002\n"
              "\n"

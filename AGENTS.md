@@ -27,7 +27,8 @@ These are the rules for changing it.
 | `robolease/files.py` | Reading, replacing and creating the JSON files, and the one error, exit 5, for a file that cannot be read or is malformed |
 | `robolease/starter.py` | The spec `robolease-admin init` writes: rows adopted from listed devices, and the default runtime when there are none |
 | `robolease/exits.py` | The exit codes every command shares |
-| `robolease/drivers/` | One module per device kind; `ios_simulator.py` reads `xcrun simctl list -j` and runs `simctl shutdown`, `create` and `delete` |
+| `robolease/drivers/` | One module per device kind; `ios_simulator.py` reads `xcrun simctl list -j` and runs `simctl shutdown`, `create` and `delete`; `android_emulator.py` reads `emulator -list-avds`, starts an emulator, polls it with `adb` and stops it, both tools by full path under the SDK |
+| `robolease/emulators.py` | Starting a granted emulator lease's device and stopping a released one's, outside the store's lock, with the lease's state written under it at each step |
 | `bin/` | Shims that run either command from a checkout with no install |
 | `adapters/claude-code/` | The Claude Code adapter, a plugin: `.claude-plugin/plugin.json`, and `hooks/hooks.json`, which runs the hook script at session start and session end, and runs the guard script before each shell command or simulator-tool call |
 | `adapters/claude-code/scripts/robolease_hook.py` | The hook script: reads the harness's payload; at session start runs `robolease acquire` by its command name and returns the context block, at session end starts `robolease release` detached; where it would lease, a session end for `/clear` or `/resume` starts `robolease release --keep-pid-evidence`, and a session start for either, with the session's process found, adds `--inherit` to its `acquire`; imports nothing from `robolease` |
@@ -40,8 +41,11 @@ These are the rules for changing it.
 | `tests/` | `unittest` suites, `test_*.py`, and the runner `tests/run.sh` |
 | `tests/support.py` | `scratch_env`, the environment every suite's subprocess runs in |
 | `tests/fake_xcrun.py` | The fake `xcrun` the lease suites put on `PATH`, and `FakeXcrun`, which drives it |
+| `tests/fake_android.py` | The fake Android SDK the emulator suites name by `ANDROID_HOME`, its `emulator` and `adb`, and `FakeAndroid`, which drives them |
 | `tests/fake_ps.py` | The fake `ps` the lease suites put on `PATH`, and `FakePs`, which sets the start time it reports for a pid |
 | `tests/lease_harness.py` | `LeaseTestCase`: a scratch directory per test, with a fake `xcrun` and a fake `ps`, and `given_spec`, `given_store` and `given_cache` to write a spec, a store and a listing cache into it |
+| `tests/lease_harness.py` → `AndroidTestCase` | `LeaseTestCase` plus the fake Android SDK, every fake emulator killed at cleanup, and the start poll made short |
+| `tests/lease_harness.py` → `AndroidRunTestCase` | `AndroidTestCase` for `run --kind android-emulator`: the limits made short, two Android rows, a probe as the command, and a run started in the background |
 | `tests/lease_harness.py` → `HookTestCase` | `LeaseTestCase` plus the hook script and the guard script: a recording `robolease` and `bin/` on `PATH`, an environment file, `session_start` and `session_end` to run the hook script with a payload, and `guard` and `guard_command` to run the guard with one that `bash_payload` or `tool_payload` builds |
 
 `robolease rules` prints the usage rules for any agent; it reads nothing and names no harness. A
@@ -61,14 +65,40 @@ For example:
 ```
 
 A listed device belongs to the pool only when it is available and its name, its model and its
-runtime each equal a row's `name`, `model` and `runtime`. Every row needs `kind`, and
-`ios-simulator` is the only kind. `slot` is a positive integer, unique in the file. A row's `name` is
-unique in the file too, compared exactly, case included; a spec in which two rows carry one name is
-exit 5 from every command that reads it.
+runtime each equal a row's `name`, `model` and `runtime`. Every row needs `kind`; this file describes
+`ios-simulator` and `android-emulator` rows. `slot` is a positive integer, unique in the file. A
+row's `name` is unique in the file too, compared exactly, case included; a spec in which two rows
+carry one name is exit 5 from every command that reads it.
 
 A row may also carry `runtime_id`, a runtime's identifier such as
 `com.apple.CoreSimulator.SimRuntime.iOS-27-2`; then a device matches it only on that runtime,
 which is how a row picks between two installed runtimes with one name.
+
+An `android-emulator` row names an AVD and two ports, and carries no `model`, `runtime` or
+`runtime_id`:
+
+```json
+{"slot": 11, "kind": "android-emulator", "name": "Example_AVD_1", "console_port": 5600, "adb_server_port": 5701}
+```
+
+`name` is 1 to 64 characters from `A-Z a-z 0-9 . _ -`, and the row's device is the AVD of that name
+when `emulator -list-avds` prints it. `console_port` is an even number from 5600 to 5682;
+`adb_server_port` is from 1024 to 65535, not 5037 and not from 5554 to 5683. Each port is on one row
+only. The tools are `emulator/emulator` and `platform-tools/adb` under `ANDROID_HOME`, else
+`ANDROID_SDK_ROOT`, else `~/Library/Android/sdk`.
+
+`acquire --kind android-emulator` and `run --kind android-emulator` lease Android emulators, and a
+request has one kind. An Android lease is printed with `serial` (`emulator-<console_port>`) and
+`adb_server_port`.
+`acquire` and `run` start its emulator headless behind the row's own adb server and wait until it is
+usable, its output in `emulator-slot-<N>.log` in the state directory. Every way the lease ends stops
+the emulator, saving its snapshot first when the start had finished, so `--no-shutdown` on an Android
+lease is exit 2. A start that fails is exit 6, its own emulator killed unsaved and no lease of the
+request left; `--wait` does not retry it. A shell in a sandbox cannot start one: after exit 6
+there, an agent asks a person to run the command outside the sandbox and does not retry it inside.
+An agent uses the device only through the lease's `adb_server_port` and `serial`, as
+`adb -P <adb_server_port> -s <serial>`, and never runs `adb kill-server`, `adb shell reboot -p` or
+`adb` on another serial.
 
 Every verb of both commands answers `--help`: it prints the verb's usage, what the verb does and
 one entry per option on standard output, and exits 0, reading no spec, store or listing, calling no
@@ -154,16 +184,24 @@ instead. `status` and `robolease-admin converge` leave such a lease for one of t
 converge never deletes its device. A `releasing` lease whose device is no longer listed is
 dropped as `vanished`, with no shutdown, by any command.
 
-`robolease run [--devices N] [--runtime R] [--wait SECONDS] [--ttl SECONDS] [--no-shutdown]
+`robolease run [--kind KIND] [--devices N] [--runtime R] [--wait SECONDS] [--ttl SECONDS] [--no-shutdown]
 [--spec PATH] [--listing PATH] -- command [argument…]` leases N pool devices, 1 by default, to the wrapper and
 runs the command with `ROBOLEASE_DEVICE_IDS` (the device ids joined by commas),
 `ROBOLEASE_DEVICE_ID` (the first of them) and `ROBOLEASE_SLOTS` (the slot numbers joined by
-commas), all in slot order; `--devices 0` leases nothing and removes all three. Once the command
+commas), all in slot order; `--devices 0` leases nothing and removes all three. With
+`--kind android-emulator` it starts each emulator in slot order before the command, and the command
+also gets `ROBOLEASE_SERIALS` and `ROBOLEASE_ADB_SERVER_PORTS` (joined by commas, in slot order), and
+`ANDROID_SERIAL` and `ANDROID_ADB_SERVER_PORT` for the first lease; every other run removes the two
+`ROBOLEASE_` names and leaves the caller's `ANDROID_` variables as they were. Once the command
 has started, the exit status is its own, 128 + N when signal N killed it. When the command ends, however it ends, every lease the run was granted goes back, and its
 device is shut down unless `--no-shutdown` is given. A wrapper killed with `SIGKILL` gives nothing
 back: the next `acquire`, `release`, `status` or `run` that reaches the store reaps its leases once
 its pid is gone, or, when its start time could not be read, once `--ttl` seconds (600 by default)
-pass after its last renewal.
+pass after its last renewal. An Android lease whose emulator may still be running is the exception:
+`status` and `converge` leave it as it is, and the next `acquire`, `release`, `run`,
+`robolease-admin reap` or `robolease-admin release --force` stops its emulator and then removes it.
+An Android lease the run was still starting is not reaped when its pid is gone: it waits until its
+start is more than 300 seconds old.
 
 Without `--wait`, `run` and `acquire` exit 3 at once when too few pool devices are free. With
 `--wait SECONDS` they join a queue in the store instead and try again about once a second, until
@@ -171,6 +209,8 @@ they are granted or SECONDS pass, then exit 3. The queue is first come, first se
 granted only from free devices whose runtime no request queued ahead of it wants, and a request
 with no `--wait` stands behind every queued one. So a request can be refused while a device is
 free; its message counts the queued requests ahead of it that want those devices, and `status` lists them under `waiting`.
+A queued request holds back only devices of its own kind; an Android request's place in the queue
+records no runtime.
 
 `robolease acquire --inherit` takes over the held leases of other owners that record the same pid
 and start time as its own `--owner-pid`, rewriting only their owner, before the request is decided,
