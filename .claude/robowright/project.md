@@ -377,8 +377,10 @@ brief in the project folder's owner-brief directory.**
 branch behind local `main` is rebased first; the script squashes it onto local `main`,
 fast-forwards, and prints the worktree teardown, which is the Owner's too. **The Owner pushes.**
 No role does.
+Every accept is signed (`-S`), a direct build's `accept.sh --direct` line included: a checkout
+updated under a signature check refuses an unsigned tip.
 
-accept: ~/.claude/skills/lead/scripts/accept.sh --tip <tip> --message <session_dir>/prs/<unit>/commit-message.txt <session_dir> — the Owner runs it, `<tip>` the full id of the branch tip that was reviewed
+accept: ~/.claude/skills/lead/scripts/accept.sh -S --tip <tip> --message <session_dir>/prs/<unit>/commit-message.txt <session_dir> — the Owner runs it, `<tip>` the full id of the branch tip that was reviewed
 
 **What a finished change carries.** One change description for the whole change, at
 `<session_dir>/prs/<unit>.md`: what changed and why, how it was verified (verdict lines quoted),
