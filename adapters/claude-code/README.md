@@ -95,8 +95,24 @@ session does not hold. It refuses:
 - `xcodebuild` with a `-destination` that is not `id=` a held device, a `generic/` destination or
   the Mac; and `xcodebuild test` with no `-destination`. A plain `xcodebuild build` runs.
 - `killall` or `pkill` of a process named for the simulator, and `robolease-admin`.
-- Text it cannot read, such as `$(…)`, a here-document, `eval` or `bash -c`, when it names one of
-  these tools.
+- Text it cannot read, such as `$(…)`, `eval` or `bash -c`, when it names one of these tools. A
+  here-document that names one is refused too when its body could run, or when the guard cannot
+  tell where the body ends.
+
+A here-document whose body `cat` or `tee` only writes, to a file or the terminal, is not refused
+for what the body names. Each of these is needed, and the guard checks more:
+
+- the command that takes the body starts with `cat` or `tee`, with no path, wrapper or assignment
+  before it;
+- the command holds one `<<` outside the body, its delimiter is letters, digits and `_`, and a line
+  that is the delimiter alone closes the body;
+- the body holds no `$`, backtick or backslash, unless the delimiter is quoted;
+- outside the body, no `|` follows the `<<` and no `<(` or `>(` appears;
+- the guard can read the rest of the command, with no `#`, `${`, `(` or `[` before the end of the
+  `<<`'s line.
+
+The commands before and after the body are judged as any command. Any other here-document is text
+the guard cannot read.
 
 `$ROBOLEASE_DEVICE_ID` counts as a held simulator for `simctl` while the session holds one, and as
 a held device for `xcodebuild` while it holds any; it never counts for `devicectl`. Every command in a

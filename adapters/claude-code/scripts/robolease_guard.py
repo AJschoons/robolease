@@ -54,6 +54,19 @@ DEVICECTL_DEVICE_READ = "info"
 DEVICE_OPTION = "--device"
 DEVICE_OPTION_JOINED = DEVICE_OPTION + "="
 DEVICE_OPTION_SHORT_LETTER = "d"
+HEREDOC_OPERATOR = "<<"
+REDIRECTION_IN = "<"
+# Letters, digits and `_`, bare or in one pair of quotes, ending where a shell word ends.
+HEREDOC_DELIMITER = re.compile(r"[ \t]*(?:'(\w+)'|\"(\w+)\"|(\w+))(?=[ \t;|&()<>]|$)", re.ASCII)
+# Where a `<<` may be no operator — a comment, `${…}`, `((…))`, `$[…]` — the guard does not track.
+HIDING_MARKS = ("#", "${", "(", "[")
+PROCESS_SUBSTITUTIONS = ("<(", ">(")
+EXPANSION_MARKS = ("$", "`", "\\")
+PIPE = "|"
+DATA_WRITERS = ("cat", "tee")
+WRITER_SEPARATOR_CHARACTERS = frozenset(";&|\n")
+QUOTES = "'\""
+ESCAPE = "\\"
 TEST_ACTIONS = ("test", "test-without-building")
 DESTINATION_FLAG = "-destination"
 GENERIC_DESTINATION = "generic/"
@@ -248,10 +261,11 @@ def is_one_of(word, ids):
 # MARK: - The command text
 
 def refusal_rule(command, held):
-    """The rule that refuses `command`, or None when every segment is allowed."""
-    text = command.replace("\\\n", "")
-    is_opaque = any(mark in text for mark in OPAQUE_MARKS) or LITERAL_PUNCTUATION.search(text) is not None
-    words = None if is_opaque else split_words(text)
+    """The rule that refuses `command`, or None when every segment is allowed. A here-document body
+    that is only data is not judged; the rest of the command is."""
+    rest = without_data_body(command)
+    text = (command if rest is None else rest).replace("\\\n", "")
+    words = readable_words(text)
     if words is None:
         return OPAQUE if mentions_judged_tool(text) else None
     for segment in segments(words):
@@ -259,6 +273,69 @@ def refusal_rule(command, held):
         if rule is not None:
             return rule
     return None
+
+
+def readable_words(text):
+    """The words of `text`, or None when the guard cannot read it."""
+    is_opaque = any(mark in text for mark in OPAQUE_MARKS) or LITERAL_PUNCTUATION.search(text) is not None
+    return None if is_opaque else split_words(text)
+
+
+def without_data_body(command):
+    """`command` with its here-document's body and closing line taken out and its `<<` read as `<`,
+    when that body is only data that `cat` or `tee` writes; else None. Found in the text as given:
+    under a quoted delimiter the shell keeps a backslash-newline in the body."""
+    operator = command.find(HEREDOC_OPERATOR)
+    line_end = command.find("\n", operator)
+    if operator < 0 or line_end < 0 or not is_operator(command[:line_end], operator):
+        return None
+    delimiter = HEREDOC_DELIMITER.match(command, operator + len(HEREDOC_OPERATOR), line_end)
+    if delimiter is None or command[line_end - 1] == ESCAPE:
+        return None
+    word = delimiter.group(1) or delimiter.group(2) or delimiter.group(3)
+    lines = command[line_end + 1:].split("\n")
+    if word not in lines:
+        return None
+    closing = lines.index(word)
+    is_bare = delimiter.group(3) is not None
+    if is_bare and any(mark in "\n".join(lines[:closing]) for mark in EXPANSION_MARKS):
+        return None
+    rest = "\n".join([command[:line_end]] + lines[closing + 1:])
+    rest = rest[:operator] + REDIRECTION_IN + rest[operator + len(HEREDOC_OPERATOR):]
+    # A second `<<`, or an escaped first one, leaves the rest unreadable.
+    if (readable_words(rest.replace("\\\n", "")) is None or PIPE in rest[operator:]
+            or any(mark in rest for mark in PROCESS_SUBSTITUTIONS)
+            or not is_data_writer(split_words(rest[:operator].replace("\\\n", "")))):
+        return None
+    return rest
+
+
+def is_operator(head, operator):
+    """Whether both shells surely read the `<<` at `operator` in `head`, the text up to the end of its
+    line, as a here-document operator: no hiding mark, not inside quotes, and `head` ends outside them."""
+    if any(mark in head for mark in HIDING_MARKS):
+        return False
+    quote = ""
+    index = 0
+    while index < len(head):
+        character = head[index]
+        if index == operator and quote:
+            return False
+        if character == ESCAPE and quote != "'":
+            index += 2
+            continue
+        if character in QUOTES and quote in ("", character):
+            quote = "" if quote else character
+        index += 1
+    return quote == ""
+
+
+def is_data_writer(words):
+    """Whether `words`, the words before the operator, end in a command whose first word is `cat` or
+    `tee` as written, at the start or after a `;`, `&`, `|` or newline."""
+    separators = [index for index, word in enumerate(words) if word and set(word) <= WRITER_SEPARATOR_CHARACTERS]
+    start = separators[-1] + 1 if separators else 0
+    return start < len(words) and words[start] in DATA_WRITERS
 
 
 def before_comment(segment):

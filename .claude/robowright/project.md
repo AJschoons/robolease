@@ -37,6 +37,8 @@ Every `robolease-013-ios-device-lease` row of §5 verified on 2026-11-30 on a br
 that branch.
 Every `robolease-019-on-request-slots` row of §5 verified on 2026-11-30 on a branch based at
 69dd1eb.
+Every `robolease-022-guard-heredoc` row of §5 verified on 2026-11-30 on a branch based at
+70cb7cf.
 
 ## 1 · Identity
 
@@ -217,6 +219,7 @@ adds its row:
 | Waiting for a slot, and what a slot ticket holds back | `/usr/bin/python3 -m unittest tests.test_slot_queue` | `robolease-019-on-request-slots` |
 | `run --slot`, `status` and the guard beside on-request slots | `/usr/bin/python3 -m unittest tests.test_on_request_run_status` | `robolease-019-on-request-slots` |
 | The maintainer's verbs on an on-request slot | `/usr/bin/python3 -m unittest tests.test_on_request_admin` | `robolease-019-on-request-slots` |
+| The guard: a here-document body that is only data | `/usr/bin/python3 -m unittest tests.test_guard_heredoc` | `robolease-022-guard-heredoc` |
 | Personal-details check, whole tree | `/usr/bin/python3 tools/check_personal_details.py`; the runner also runs it with `--commits main..HEAD` | `robolease-000-bootstrap` |
 
 - **Verdict lines**: `Ran N tests in …` then `OK`, or `FAILED (failures=F, errors=E)`; exit code
