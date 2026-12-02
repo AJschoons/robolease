@@ -5,20 +5,33 @@ description: Which iOS simulator this session may use, and what to do when it ha
 
 # RoboLease
 
-Simulators on this machine are shared by every session through a pool. A session that started
-in an iOS project already holds one pool device: the session-start context block, headed
-`RoboLease: this session holds an iOS simulator`, names it and gives its device id. The same id
-is usually in `$ROBOLEASE_DEVICE_ID` in your shell commands, but that variable may be missing; the context block is the source to trust.
+Simulators on this machine are shared by every session through a pool. A session usually starts
+holding none, and is leased one when it first aims `xcrun simctl`, `xcodebuild` or the simulator
+tool at a simulator. The session-start context block says which case this session is in:
 
-- **The context block names a device:** aim every tool at that id.
-- **The context block says no device was free:** use no simulator, and tell the person.
-- **There is no RoboLease context block:** the session was told of no device, because it did not
-  start in an iOS project, leasing is turned off, or the lease failed. Use no simulator you do
-  not hold. When the task needs one, get it by hand as `robolease rules` says. For one command,
-  `robolease run -- <command>` leases a device to it and gives the device back when the command
-  ends. For a device kept across commands, `robolease acquire --owner "$ROBOLEASE_OWNER"` leases
-  one to this session; aim every tool at the `device_id` it prints. When `$ROBOLEASE_OWNER` is
-  empty, or `acquire` or `run` exits 3 or 4, tell the person.
+- **`RoboLease: no simulator yet`:** this session holds no simulator yet; after compaction a
+  session that holds one is shown the next block instead. Run the simulator command the
+  task needs, aimed at the simulator you want. It is usually refused once, and the refusal names
+  the device id RoboLease has just leased to this session. Run the command again with that id,
+  written out: as the device argument of `xcrun simctl`, and as `-destination id=<id>` for
+  `xcodebuild`. `$ROBOLEASE_DEVICE_ID` is not set for that device, so write the id out.
+- **`RoboLease: this session holds an iOS simulator`:** the block names the device and gives its
+  id; aim every tool at that id. The same id is usually in `$ROBOLEASE_DEVICE_ID`, but that
+  variable may be missing; the context block is the source to trust.
+- **`RoboLease: no iOS simulator for this session`:** no pool device was free. Use no simulator,
+  and tell the person.
+
+**A refusal that names a device** this session holds, or has just been leased: aim the command at
+that id (one of them, when it names several) and run it again. **A refusal that says the pool had no simulator to lease:** use no
+simulator, and tell the person. Another simulator command later asks for one again.
+
+**There is no RoboLease context block:** leasing or the guard is turned off, a lease that
+`ROBOLEASE_AUTO=force` asked for at session start failed, or the hook failed. Use no simulator you
+do not hold. When the task needs one, get it by hand as `robolease rules` says. For
+one command, `robolease run -- <command>` leases a device to it and gives the device back when the
+command ends. For a device kept across commands, `robolease acquire --owner "$ROBOLEASE_OWNER"`
+leases one to this session; aim every tool at the `device_id` it prints. When `$ROBOLEASE_OWNER` is
+empty, or `acquire` or `run` exits 3 or 4, tell the person.
 
 `robolease rules` prints the rules for using a leased device, getting one by hand, and giving it
 back. Run it before doing any of those.
@@ -26,7 +39,7 @@ back. Run it before doing any of those.
 ## Slots by number
 
 `--slot <N>` on `acquire` or `run` leases slot N alone. A slot the pool marks on request is leased
-only that way: session start, a bare `acquire` and a bare `run` never get one. Lease by slot only
+only that way: session start, the guard, a bare `acquire` and a bare `run` never get one. Lease by slot only
 when the project's instructions or the person name the slot. Exit 3 from a request without
 `--slot` is never a reason to try `--slot`.
 
@@ -52,5 +65,6 @@ A command aimed at a device this session does not hold is refused before it runs
 no simulator you hold, or naming `booted`, `all` or another device; `simctl` `create`, `erase` and
 `delete`; `xcrun devicectl device` other than `info` naming no physical device you hold as `--device <id>`;
 every `devicectl` subcommand but `list`, `help` and `device`, `manage` and `diagnose` included; `xcodebuild` aimed at a device you do not hold, or `test` with
-no `-destination`; `killall Simulator`; `robolease-admin`. The refusal names the devices you hold,
-or the `acquire` line when you hold none: use that. When a refusal is wrong, tell the person.
+no `-destination`; `killall Simulator`; `robolease-admin`. The refusal names the devices you hold, the simulator it
+has just leased you, or the `acquire` line when you hold none: use that. When a refusal is wrong,
+tell the person.

@@ -96,7 +96,7 @@ DELETE_LINE = re.compile("delet", re.IGNORECASE)
 WAITING_LINE = re.compile("wait", re.IGNORECASE)
 SKIPPED_LINE = re.compile("skip", re.IGNORECASE)
 FAILED_LINE = re.compile("fail", re.IGNORECASE)
-# A size converge could not read is printed as unknown (D11; assumed Q2 of U2's behavior table).
+# A size converge could not read is printed as unknown (D11; assumed Q2).
 UNKNOWN_SIZE_LINE = re.compile("unknown", re.IGNORECASE)
 
 # `given_spec` writes no `bloat_gb` key unless one is given; any JSON value may be (D11).
@@ -114,22 +114,76 @@ SPEC_VARIABLE = "ROBOLEASE_SPEC"
 EARLIER_ENV_LINE = "export EXAMPLE_EARLIER=1"
 FIRST_ANCESTOR_PID = 4101
 
-# Session end (U2): the event's argument, and the hook script's wait for the release it starts, an
+# Session end: the event's argument, and the hook script's wait for the release it starts, an
 # undocumented seam in seconds like `cli.py`'s (D12; "All units"). `release`'s clock reading under
 # the lock after its fetch is the second seam: integer seconds, read by `release` only (D11).
 SESSION_END_EVENT = "session-end"
 HOOK_END_WAIT_SEAM = "_ROBOLEASE_HOOK_END_WAIT"
 AFTER_FETCH_CLOCK_SEAM = "_ROBOLEASE_NOW_AFTER_FETCH"
+# The hook's limit, in seconds, on the `robolease status` a switch start runs; a test seam read as
+# the guard's `_ROBOLEASE_GUARD_STATUS_TIMEOUT` is; 10 when unset.
+HOOK_STATUS_LIMIT_SEAM = "_ROBOLEASE_HOOK_STATUS_TIMEOUT"
 
 # The guard (U5): run as the harness runs it, `/usr/bin/python3 <script>` with the payload on
 # standard input. Its limit on `robolease status` is an undocumented seam in seconds (D7).
 GUARD_SCRIPT = ROOT / "adapters" / "claude-code" / "scripts" / "robolease_guard.py"
+WALK_SCRIPT = ROOT / "adapters" / "claude-code" / "scripts" / "robolease_walk.py"
 GUARD_VARIABLE = "ROBOLEASE_GUARD"
 GUARD_STATUS_LIMIT_SEAM = "_ROBOLEASE_GUARD_STATUS_TIMEOUT"
 SIMULATOR_TOOL = "mcp__Claude_Code_iOS_Simulator__control"
 
+# The guard's limit on the `acquire` it runs at a session's first need, an undocumented seam in
+# seconds read as the status limit's is (D12; 20 when unset).
+GUARD_ACQUIRE_LIMIT_SEAM = "_ROBOLEASE_GUARD_ACQUIRE_TIMEOUT"
+
+# The guard's refusal text for a refusal that leased nothing: prefix, the refusing rule's sentence,
+# what the session holds, then the rules sentence.
+BASE_REFUSED = "RoboLease refused this command: "
+BASE_RULES_SENTENCE = " `robolease rules` prints the rules."
+BASE_SIMCTL_DEVICE = ("an `xcrun simctl` command must name a device this session holds, and never `booted`, "
+                      "`all` or another device.")
+BASE_SIMCTL_POOL = ("`xcrun simctl` create, clone, delete, erase, rename, upgrade and runtime change the "
+                    "devices the pool is made of, and are the maintainer's.")
+BASE_XCODEBUILD_DESTINATION = ("an `xcodebuild` destination must be `id=` a device this session holds, a "
+                               "`generic/` destination or the Mac.")
+BASE_XCODEBUILD_TEST = "`xcodebuild test` with no `-destination` picks a device itself."
+BASE_KILL = "killing a simulator process stops the devices of every session on this machine."
+BASE_ADMIN = "`robolease-admin` is the maintainer's command."
+BASE_OPAQUE = "the command runs text the guard cannot read, and that text names a simulator or device tool."
+BASE_TOOL_INPUT = "the simulator tool must name a device this session holds as its `udid`."
+BASE_DEVICECTL_DEVICE = ("an `xcrun devicectl device` command must name a physical device this session holds, "
+                         "once, as `--device <id>`, and carry no other single-dash word holding `d`, since "
+                         "`devicectl` may read it as `-d`.")
+BASE_HELD_NONE = (" This session holds no device: `robolease acquire --owner %s` leases one and prints its "
+                  "device_id.")
+BASE_HELD_NONE_UNNAMED = " This session holds no device it can name."
+BASE_HELD_ONE = (" This session holds the simulator %s: aim `xcrun simctl` at that id, and `xcodebuild` at "
+                 "`-destination id=%s`.")
+BASE_HELD_PHYSICAL_ONE = (" This session holds the physical device %s: aim `xcrun devicectl device` at "
+                          "`--device %s`, and `xcodebuild` at `-destination id=%s`.")
+# A device id's shapes as fixtures write them: a simulator's, and a physical device's UDID.
+SIMULATOR_ID_SHAPE = re.compile(r"[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}")
+PHYSICAL_ID_SHAPE = re.compile(r"[0-9A-Fa-f]{8}-[0-9A-Fa-f]{16}")
+# The most words the "no simulator yet" block may hold (C1).
+MOST_NO_SIMULATOR_YET_WORDS = 80
+
+
+def base_refusal(rule, held):
+    """A refusal as the guard prints it when it leased nothing: `rule`'s sentence, then `held`, the sentence saying
+    what the session holds."""
+    return BASE_REFUSED + rule + held + BASE_RULES_SENTENCE
+
+
+def base_refusal_holding_nothing(rule, owner=None):
+    """The refusal for a session that holds nothing: the `acquire` line for `owner`, or, with
+    `owner` None (no id in the owner form), the sentence that names none."""
+    return base_refusal(rule, BASE_HELD_NONE_UNNAMED if owner is None else BASE_HELD_NONE % owner)
+
+
 # A `robolease` put first on PATH for the hook script: it records each argument list, then runs
-# the checkout's `bin/robolease` with it; or, told to, answers with fixed output instead.
+# the checkout's `bin/robolease` with it; or, told to, answers with fixed output instead: for one
+# verb (`answer-<verb>.json`) before every verb (`answer.json`), and with `gone_after` it removes
+# itself once it has answered, so the next `robolease` cannot run.
 RECORDER_SOURCE = """#!/usr/bin/python3
 import json
 import os
@@ -141,14 +195,21 @@ ROBOLEASE = %(robolease)r
 
 with open(os.path.join(CONTROL, "calls.jsonl"), "a", encoding="utf-8") as calls:
     calls.write(json.dumps(sys.argv[1:]) + "\\n")
-answer = os.path.join(CONTROL, "answer.json")
-if os.path.exists(answer):
-    with open(answer, encoding="utf-8") as source:
-        reply = json.load(source)
-    time.sleep(reply.get("delay", 0))
-    sys.stdout.write(reply["stdout"])
-    sys.stderr.write(reply["stderr"])
-    sys.exit(reply["exit"])
+verb = sys.argv[1] if len(sys.argv) > 1 else ""
+answers = [os.path.join(CONTROL, "answer-" + verb + ".json")] if verb.isalpha() else []
+answers.append(os.path.join(CONTROL, "answer.json"))
+for answer in answers:
+    if os.path.exists(answer):
+        with open(answer, encoding="utf-8") as source:
+            reply = json.load(source)
+        time.sleep(reply.get("delay", 0))
+        sys.stdout.write(reply["stdout"])
+        sys.stderr.write(reply["stderr"])
+        sys.stdout.flush()
+        sys.stderr.flush()
+        if reply.get("gone_after"):
+            os.remove(os.path.realpath(__file__))
+        sys.exit(reply["exit"])
 extra = os.path.join(CONTROL, "stderr.txt")
 if os.path.exists(extra):
     with open(extra, encoding="utf-8") as source:
@@ -1097,7 +1158,17 @@ class LeaseTestCase(unittest.TestCase):
 
 def load_hook_script():
     """The hook script loaded in this process from its path, as a module; loading runs nothing."""
-    spec = importlib.util.spec_from_file_location("robolease_hook", str(HOOK_SCRIPT))
+    return load_script("robolease_hook", HOOK_SCRIPT)
+
+
+def load_walk_script():
+    """The owner walk both scripts import, loaded in this process from its path: loading the hook
+    script alone leaves its folder off `sys.path`, so the hook would hold its no-walk stand-in."""
+    return load_script("robolease_walk", WALK_SCRIPT)
+
+
+def load_script(name, path):
+    spec = importlib.util.spec_from_file_location(name, str(path))
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
@@ -1150,11 +1221,6 @@ class HookTestCase(LeaseTestCase):
             (folder / marker).mkdir()
         return folder
 
-    def given_unlistable(self, folder):
-        """`folder` may be entered but not listed, until the test ends."""
-        os.chmod(str(folder), 0o111)
-        self.addCleanup(os.chmod, str(folder), 0o755)
-
     def given_ancestors(self, *commands):
         """The hook script's ancestors as the fake `ps` reports them, nearest first: its parent,
         this test's own process, runs `commands[0]`, that one's parent `commands[1]`, and so on;
@@ -1189,6 +1255,10 @@ class HookTestCase(LeaseTestCase):
     def given_default_end_wait(self):
         """Session end waits its own 1 second (D12)."""
         self.seams.pop(HOOK_END_WAIT_SEAM, None)
+
+    def given_hook_status_limit(self, seconds):
+        """A switch start gives its `robolease status` `seconds`, not 10."""
+        self.seams[HOOK_STATUS_LIMIT_SEAM] = str(seconds)
 
     # MARK: When
 
@@ -1322,6 +1392,32 @@ class HookTestCase(LeaseTestCase):
         """The guard gives `robolease status` `seconds`, not 10 (D7's seam)."""
         self.seams[GUARD_STATUS_LIMIT_SEAM] = str(seconds)
 
+    def given_answer_for(self, verb, stdout, exit_code=0, stderr="", delay=0, gone_after=False):
+        """The recording `robolease` answers `verb` alone, after `delay` seconds, with `stdout`,
+        `stderr` and `exit_code`, running nothing; every other verb runs normally. With
+        `gone_after` it then removes itself, so a later `robolease` call finds none there."""
+        (self.recorder_control / ("answer-%s.json" % verb)).write_text(
+            json.dumps({"stdout": stdout, "stderr": stderr, "exit": exit_code, "delay": delay,
+                        "gone_after": gone_after}), encoding="utf-8")
+
+    def given_status_answer_only(self, *slots, exit_code=0, gone_after=False):
+        """`status` alone is answered with `status --json`'s object holding `slots`, and
+        `exit_code`; `acquire` and every other verb run the checkout's `robolease` on the scratch
+        spec and store."""
+        self.given_answer_for("status", json.dumps(status_report(*slots)) + "\n", exit_code=exit_code,
+                              gone_after=gone_after)
+
+    def given_acquire_limit(self, seconds):
+        """The guard gives the `acquire` it runs `seconds`, not 20 (D12)."""
+        self.seams[GUARD_ACQUIRE_LIMIT_SEAM] = str(seconds)
+
+    def hook_env_without_checkout_robolease(self, **variables):
+        """`hook_env()` with the recording `robolease` on PATH and the checkout's `bin/` not: once
+        the recorder is gone, no `robolease` is left to run."""
+        env = self.hook_env(**variables)
+        env["PATH"] = ":".join(part for part in env["PATH"].split(":") if part != str(ROOT / "bin"))
+        return env
+
     @staticmethod
     def bash_payload(command, owner=OWNER):
         """A `PreToolUse` payload for the `Bash` tool running `command`, from session `owner`; with
@@ -1427,6 +1523,54 @@ class HookTestCase(LeaseTestCase):
 
     def env_file_lines(self):
         return self.env_file.read_text(encoding="utf-8").splitlines()
+
+    # MARK: Then · the first-need texts, by their D16 bounds
+
+    def assertNoSimulatorYetBlock(self, context):
+        """C1 (D16, K1): at most 80 words; says the session holds no simulator yet
+        (the words `no simulator`, assumed Q2); names `xcrun simctl`, `xcodebuild`, the simulator
+        tool (`simulator tool`, assumed Q2), `$ROBOLEASE_DEVICE_ID` and `robolease rules`; tells
+        the agent to write the id out (`write`, assumed Q2); names no device id and no `acquire`."""
+        self.assertLessEqual(len(context.split()), MOST_NO_SIMULATOR_YET_WORDS, context)
+        for text in ("xcrun simctl", "xcodebuild", "$ROBOLEASE_DEVICE_ID", "robolease rules"):
+            with self.subTest(names=text):
+                self.assertIn(text, context)
+        for pattern in (r"(?i)\bno simulator\b", r"(?i)\bsimulator tool\b", r"(?i)\bwrite\b"):
+            with self.subTest(says=pattern):
+                self.assertRegex(context, pattern)
+        self.assertNotIn("acquire", context.lower())
+        self.assertEqual([], SIMULATOR_ID_SHAPE.findall(context) + PHYSICAL_ID_SHAPE.findall(context), context)
+
+    def assertFirstNeedReason(self, reason, rule, device):
+        """C2 (D16): the refusal prefix and `rule`'s sentence first; then
+        `device` and `-destination id=<device>`, said to be the session's now (`now`, assumed Q2)
+        and to be written out (`write`, assumed Q2); the rules sentence last."""
+        self.assertTrue(reason.startswith(BASE_REFUSED + rule), reason)
+        self.assertIn(device, reason)
+        self.assertIn("-destination id=%s" % device, reason)
+        self.assertRegex(reason, r"(?i)\bnow\b")
+        self.assertRegex(reason, r"(?i)\bwrite\b")
+        self.assertTrue(reason.endswith(BASE_RULES_SENTENCE.strip()), reason)
+
+    def assertPoolHadNoneReason(self, reason, rule):
+        """C3 (D16, K1): the refusal prefix and `rule`'s sentence
+        first; to tell the person (`person`, assumed Q2); no `acquire` line and no word `free`; the
+        rules sentence last."""
+        self.assertTrue(reason.startswith(BASE_REFUSED + rule), reason)
+        self.assertRegex(reason, r"(?i)\bperson\b")
+        self.assertNotIn("acquire", reason.lower())
+        self.assertNotRegex(reason, r"(?i)\bfree\b")
+        self.assertTrue(reason.endswith(BASE_RULES_SENTENCE.strip()), reason)
+
+
+class ForcedStart:
+    """A mixin for a `HookTestCase`: every `hook_env` sets `ROBOLEASE_AUTO=force` unless the test
+    names the variable, so session start leases in any folder (S2).
+    Suites that assume a plain start leases take it."""
+
+    def hook_env(self, **variables):
+        variables.setdefault(AUTO_VARIABLE, "force")
+        return super().hook_env(**variables)
 
 
 def reaped_by_slot(status):

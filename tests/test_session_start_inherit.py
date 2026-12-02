@@ -1,7 +1,7 @@
 """Session start after `/clear` or `/resume` (D5, D7; rows 19, 19a, 19b, 24): with `source` `clear`
 or `resume` and a session process found by the owner walk, the one `acquire` call carries
-`--inherit` beside `--owner-pid`; any other `source`, none, or no session process, and the line is
-as before. The granted context block says that `/clear` and `/resume` keep the device.
+`--inherit` beside `--owner-pid`; any other `source`, none, or no session process, and the line has no
+`--inherit`. The granted context block says that `/clear` and `/resume` keep the device.
 
 Every hook script runs as `/usr/bin/python3 <script> session-start` under
 `tests.support.scratch_env`, set up by `tests/lease_harness.py`: the fake `xcrun` and the fake
@@ -9,13 +9,13 @@ Every hook script runs as `/usr/bin/python3 <script> session-start` under
 time."""
 import unittest
 
-from tests.lease_harness import ABSENT, OWNER, STARTED, HookTestCase, row, sim
+from tests.lease_harness import ForcedStart, ABSENT, OWNER, STARTED, HookTestCase, row, sim
 
 ZSH = "zsh"
 INHERIT = "--inherit"
 
 
-class FreeSlotInAProject(HookTestCase):
+class FreeSlotInAProject(ForcedStart, HookTestCase):
     """One free slot and `ExampleApp`, an iOS project folder."""
 
     def setUp(self):

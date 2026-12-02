@@ -17,6 +17,8 @@ HOOK_PATH = ".claude/" + TOOL_WORD + "/project.md"
 # The hook script and the guard are run by the harness with the system interpreter, as the shims are (D1).
 HOOK_SCRIPT = "adapters/claude-code/scripts/robolease_hook.py"
 GUARD_SCRIPT = "adapters/claude-code/scripts/robolease_guard.py"
+# The owner walk both scripts import; the harness never runs it.
+WALK_SCRIPT = "adapters/claude-code/scripts/robolease_walk.py"
 
 SHIMS = ("bin/robolease", "bin/robolease-admin", HOOK_SCRIPT, GUARD_SCRIPT)
 
@@ -30,6 +32,7 @@ SCRIPTS = (
     "robolease/admin.py",
     HOOK_SCRIPT,
     GUARD_SCRIPT,
+    WALK_SCRIPT,
 )
 
 # A `python3` not preceded by `/usr/bin/`.

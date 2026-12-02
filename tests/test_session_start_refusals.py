@@ -12,12 +12,12 @@ Every hook script runs as `/usr/bin/python3 <script> session-start` under
 import unittest
 
 from tests.lease_harness import (
-    EARLIER_ENV_LINE, GONE_PID, OTHER_OWNER, OWNER, RUNTIME_VARIABLE, STARTED, HookTestCase,
+    ForcedStart, EARLIER_ENV_LINE, GONE_PID, OTHER_OWNER, OWNER, RUNTIME_VARIABLE, STARTED, HookTestCase,
     device_id, lease, lines_naming, options_of, pid_evidence, row, sim,
 )
 
 
-class InOrchardApp(HookTestCase):
+class InOrchardApp(ForcedStart, HookTestCase):
 
     def setUp(self):
         super().setUp()

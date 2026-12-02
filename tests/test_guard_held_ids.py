@@ -1,7 +1,8 @@
 """What the session holds, read from the store through `robolease status --json` (D3, D7, D17;
 rows 26 to 30, 38): a refusal is one JSON object in the shape the harness reads; the held ids are
 the slots leased to the session's id, a `releasing` slot excluded; the reason names the held id,
-or the `acquire` line when there is none, and holds no word of the command.
+or, when there is none, the device a first-need lease just took (G1), and holds no
+word of the command.
 
 Every guard runs as `/usr/bin/python3 <script>` under `tests.support.scratch_env`, set up by
 `tests/lease_harness.py`: a recording `robolease` first on PATH runs the checkout's `bin/robolease`
@@ -9,7 +10,7 @@ against a scratch spec and store, with the fake `xcrun` listing `Example Sim 1` 
 `Example Sim 2` (`X`)."""
 import unittest
 
-from tests.lease_harness import OTHER_OWNER, OWNER, HookTestCase, device_id, lease, now, row, sim
+from tests.lease_harness import BASE_SIMCTL_DEVICE, OTHER_OWNER, OWNER, HookTestCase, device_id, lease, now, row, sim
 
 H = device_id(1)
 X = device_id(2)
@@ -82,13 +83,14 @@ class WhoseSlot(TwoDevicePool):
 
 class Reason(TwoDevicePool):
 
-    def test_carries_the_acquire_line_for_the_session__when_it_holds_nothing(self):
-        """with nothing held, `boot X` is refused and the reason carries `robolease acquire --owner session-abc` — what to run instead (D10, D17; row 29)"""
+    def test_leases_H_and_carries_it_in_the_reason__when_the_session_holds_nothing_and_slot_1_is_free(self):
+        """with nothing held and slot 1 free, `boot X` leases `H` to the session and is refused with C2 naming `H` — what to aim at instead (G1)"""
         self.given_store(lease(2, "Example Sim 2", 2, owner=OTHER_OWNER))
 
         reason = self.denial_reason(self.guard_command("xcrun simctl boot %s" % X))
 
-        self.assertIn("robolease acquire --owner %s" % OWNER, reason)
+        self.assertFirstNeedReason(reason, BASE_SIMCTL_DEVICE, H)
+        self.assertEqual(H, self.lease_held_by(OWNER)["device_id"])
 
     def test_holds_no_word_of_the_command(self):
         """`xcrun simctl boot X; echo 'zebra quokka marmot'` is refused, and the printed object holds none of those three words — the reason never carries the command (D17; row 38)"""

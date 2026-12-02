@@ -15,13 +15,13 @@ import unittest
 from unittest import mock
 
 from tests.lease_harness import (
-    DEFAULT_TIME_LIMIT, OWNER, STARTED, HookTestCase, load_hook_script, options_of, pid_evidence, row, sim,
+    ForcedStart, DEFAULT_TIME_LIMIT, OWNER, STARTED, HookTestCase, load_walk_script, options_of, pid_evidence, row, sim,
 )
 
 ZSH = "zsh"
 
 
-class InAProject(HookTestCase):
+class InAProject(ForcedStart, HookTestCase):
     """One free slot, an iOS project folder, and a start time for every pid."""
 
     def setUp(self):
@@ -211,11 +211,11 @@ class ParentIsProcessOne(HookTestCase):
     def test_finds_no_session_and_runs_no_ps__when_the_hook_scripts_parent_is_process_1(self):
         """with process 1 as the parent, `ps` is not run and no session is found (D5 "stops at process 1"; OW8; U1 check 5)"""
         self.given_ancestors("claude")
-        hook = load_hook_script()
+        walk = load_walk_script()
         path_with_fake_ps = self.ps.env_for({"PATH": "/bin:/usr/sbin:/sbin"})
 
-        with mock.patch.dict(os.environ, path_with_fake_ps), mock.patch.object(hook.os, "getppid", return_value=1):
-            found = hook.session_pid()
+        with mock.patch.dict(os.environ, path_with_fake_ps), mock.patch.object(walk.os, "getppid", return_value=1):
+            found = walk.session_pid()
 
         self.assertEqual((None, []), (found, self.ps.ancestry_calls()))
 

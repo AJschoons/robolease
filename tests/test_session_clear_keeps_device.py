@@ -1,7 +1,8 @@
 """`/clear` and `/resume` keep the session's device (D1, D3, D4, D5, D6; rows 20 to 23b): session end
 for the old session id, then session start for the new one, in one session process, leave the same
 device booted and leased to the new id, in either order. A lease of the old id's with time-limit
-evidence is given back and shut down.
+evidence is given back and shut down. A `resume` with nothing held before leases nothing
+(T2).
 
 Both hook scripts run as `/usr/bin/python3 <script> <event>` under `tests.support.scratch_env`, set
 up by `tests/lease_harness.py`, against `bin/robolease` through the recording `robolease`. Session
@@ -147,26 +148,26 @@ class TimeLimitLeaseGoesBack(OldSessionHoldsSlot2):
         self.assertEqual([device_id(1)], self.shutdowns())
 
 
-# MARK: - D5 · a resume at launch is a new grant (row 23b)
+# MARK: - T2 · a resume at launch, with nothing held, leases nothing
 
 class ResumeAtLaunch(HookTestCase):
     """Slots 1 and 2 free; `ExampleApp`, an iOS project folder; the ancestors `zsh` then `claude`,
     every pid with a readable start time."""
 
-    def test_grants_one_new_lease_with_pid_evidence__for_source_resume_with_no_session_end_before(self):
-        """`resume` with nothing to inherit is an ordinary grant: one lease for `session-abc` with pid evidence (D5 "`--inherit` changes nothing there"; row 23b)"""
+    def test_leases_nothing_and_returns_the_no_simulator_yet_block__for_source_resume_with_nothing_held_before(self):
+        """`resume` with no session end before and nothing in the store: no `acquire`, no stored lease, and the "no simulator yet" block — on demand a switch start takes over only what was held (T2 "the session held nothing")"""
         self.given_clock(CLOCK)
         self.given_spec([row(1, "Example Sim 1"), row(2, "Example Sim 2")])
         self.given_devices(sim("Example Sim 1", 1), sim("Example Sim 2", 2))
         project = self.given_project("ExampleApp")
         self.ps.set_default_start(STARTED)
-        claude_pid = self.given_ancestors(ZSH, "claude")[1]
+        self.given_ancestors(ZSH, "claude")
 
         result = self.session_start(self.payload(project, source="resume"), cwd=project)
 
         self.assertEqual(0, result.returncode, result.stderr)
-        self.assertEqual([(OWNER, pid_evidence(claude_pid, STARTED))],
-                         [(entry["owner"], entry["evidence"]) for entry in self.stored_leases()])
+        self.assertEqual(([], []), (self.acquire_calls(), self.stored_leases()))
+        self.assertNoSimulatorYetBlock(self.context_of(result))
 
 
 if __name__ == "__main__":

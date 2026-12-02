@@ -1,12 +1,22 @@
 #!/usr/bin/python3
 """RoboLease's Claude Code hook script, run as `robolease_hook.py session-start` or `session-end`
-with the harness's JSON payload on standard input. It reaches RoboLease only by running the `robolease`
-command on PATH, and exits 0 whatever happens: a failed hook must not stop the session."""
+with the harness's JSON payload on standard input. A session start leases nothing unless
+`ROBOLEASE_AUTO` is `force`, or a `/clear` or `/resume` start finds a simulator lease its process
+held to take over; a start after compaction names the simulator the session already holds. It
+reaches RoboLease only by running the `robolease` command on PATH, and exits 0 whatever happens: a
+failed hook must not stop the session."""
 import json
 import os
 import re
 import subprocess
 import sys
+
+try:
+    from robolease_walk import session_pid
+except ImportError:
+    def session_pid():
+        """No walk file beside this script: no session process is found."""
+        return None
 
 COMMAND = "robolease"
 SESSION_START = "session-start"
@@ -20,6 +30,8 @@ END_WAIT_SECONDS = 1
 # The `reason` of a session end and the `source` of a session start when `/clear` or `/resume`
 # switches the session id in the same process.
 SWITCHES = ("clear", "resume")
+# The `source` of a session start after compaction, which keeps the session id and its lease.
+COMPACT = "compact"
 INHERIT_FLAG = "--inherit"
 KEEP_FLAG = "--keep-pid-evidence"
 
@@ -31,15 +43,14 @@ ENV_FILE_VARIABLE = "CLAUDE_ENV_FILE"
 OWNER_VARIABLE = "ROBOLEASE_OWNER"
 DEVICE_ID_VARIABLE = "ROBOLEASE_DEVICE_ID"
 
-PS_TIMEOUT_SEAM = "_ROBOLEASE_HOOK_PS_TIMEOUT"
-PS_TIMEOUT_SECONDS = 5
-MOST_ANCESTORS_READ = 12
-SESSION_COMMANDS = ("claude", "node")
+GUARD_VARIABLE = "ROBOLEASE_GUARD"
+GUARD_OFF = "off"
 
-ANCESTORS_CHECKED = 4
-MOST_SUBFOLDERS_SCANNED = 4
-MARKER_ENDINGS = (".xcodeproj", ".xcworkspace")
-MARKER_NAME = "Package.swift"
+STATUS_TIMEOUT_SEAM = "_ROBOLEASE_HOOK_STATUS_TIMEOUT"
+STATUS_TIMEOUT_SECONDS = 10
+SIMULATOR_KIND = "ios-simulator"
+LEASED = "leased"
+PID_EVIDENCE = "pid"
 
 GRANTED = 0
 EXHAUSTED = 3
@@ -61,6 +72,13 @@ owner %(owner)s. Its device id is %(device_id)s.
 - The device goes back to the pool, and is shut down, when this session ends; `/clear` and \
 `/resume` keep it, booted, for the session that follows.
 - `robolease rules` prints the full rules."""
+
+NO_SIMULATOR_YET_CONTEXT = """## RoboLease: no simulator yet
+
+This session holds no simulator yet. RoboLease leases it one when it first aims `xcrun simctl`, \
+`xcodebuild` or the simulator tool at a simulator: that first command is usually refused once, and \
+the refusal names the device id. Write that id out in every later command, since \
+`$ROBOLEASE_DEVICE_ID` is not set. `robolease rules` prints the rules."""
 
 EXHAUSTED_CONTEXT = """## RoboLease: no iOS simulator for this session
 
@@ -117,11 +135,23 @@ def session_start(payload):
         emit({"systemMessage": UNREADABLE_MESSAGE})
         return
     folder = os.path.abspath(folder)
-    if not wants_lease(folder):
+    auto = auto_value()
+    if auto == AUTO_OFF:
+        return
+    source = text_field(payload, "source")
+    if auto != AUTO_FORCE and source == COMPACT:
+        held = held_simulator(owner)
+        if held is not None:
+            emit(granted_context(held))
+            return
+    is_switch = source in SWITCHES
+    pid = session_pid() if auto == AUTO_FORCE or is_switch else None
+    if auto != AUTO_FORCE and not (pid is not None and has_lease_to_take_over(pid)):
+        if os.environ.get(GUARD_VARIABLE, "").lower() != GUARD_OFF:
+            emit(context(NO_SIMULATOR_YET_CONTEXT))
         return
     try:
-        is_switch = text_field(payload, "source") in SWITCHES
-        result = subprocess.run(acquire_line(owner, folder, session_pid(), is_switch), stdin=subprocess.DEVNULL,
+        result = subprocess.run(acquire_line(owner, folder, pid, is_switch), stdin=subprocess.DEVNULL,
                                 capture_output=True)
     except OSError:
         emit({"systemMessage": NOT_FOUND_MESSAGE})
@@ -152,20 +182,61 @@ def session_end(payload):
 
 
 def hands_device_on(payload):
-    """Whether this session end is a `/clear` or `/resume` in a folder where session start would
-    lease, so the session that follows can inherit the device. Lists folders only: session end's
-    time is short."""
-    if text_field(payload, "reason") not in SWITCHES:
-        return False
-    folder = text_field(payload, "cwd") or os.getcwd()
-    return NUL not in folder and wants_lease(os.path.abspath(folder))
+    """Whether this session end is a `/clear` or `/resume` with leasing not turned off, so the
+    session that follows can inherit the device."""
+    return text_field(payload, "reason") in SWITCHES and auto_value() != AUTO_OFF
 
 
-def wants_lease(folder):
-    auto = os.environ.get(AUTO_VARIABLE, "").lower()
-    if auto == AUTO_OFF:
+def has_lease_to_take_over(pid):
+    """Whether `robolease status --json` shows an ordinary simulator slot leased with pid evidence
+    for `pid`, its device id and owner in their forms; False when the report cannot be read."""
+    return any(is_lease_to_take_over(slot, pid) for slot in status_slots())
+
+
+def held_simulator(owner):
+    """The lowest-slot simulator lease `owner` holds in `robolease status --json`, with its slot,
+    device id, runtime and owner in their forms; None when there is none or the report cannot be read."""
+    held = [slot for slot in status_slots() if is_held_simulator(slot, owner)]
+    return min(held, key=lambda slot: slot["slot"]) if held else None
+
+
+def status_slots():
+    """The `slots` list of `robolease status --json`, or an empty list when it cannot be read in time."""
+    try:
+        result = subprocess.run([COMMAND, "status", "--json"], stdin=subprocess.DEVNULL, capture_output=True,
+                                timeout=float(os.environ.get(STATUS_TIMEOUT_SEAM, STATUS_TIMEOUT_SECONDS)))
+    except (OSError, subprocess.SubprocessError):
+        return []
+    if result.returncode != 0:
+        return []
+    try:
+        report = json.loads(result.stdout)
+    except (ValueError, RecursionError):
+        return []
+    slots = report.get("slots") if isinstance(report, dict) else None
+    return slots if isinstance(slots, list) else []
+
+
+def is_held_simulator(slot, owner):
+    return (isinstance(slot, dict) and slot.get("kind", SIMULATOR_KIND) == SIMULATOR_KIND
+            and slot.get("state") == LEASED and slot.get("owner") == owner and is_usable_lease(slot))
+
+
+def is_lease_to_take_over(slot, pid):
+    if not isinstance(slot, dict):
         return False
-    return auto == AUTO_FORCE or is_ios_project(folder)
+    evidence = slot.get("evidence")
+    if not isinstance(evidence, dict):
+        return False
+    recorded = evidence.get("pid")
+    return (slot.get("kind", SIMULATOR_KIND) == SIMULATOR_KIND and slot.get("on_request") is not True
+            and slot.get("state") == LEASED and evidence.get("type") == PID_EVIDENCE
+            and isinstance(recorded, int) and not isinstance(recorded, bool) and recorded == pid
+            and is_in_form(slot.get("device_id"), DEVICE_ID_FORM) and is_in_form(slot.get("owner"), OWNER_FORM))
+
+
+def auto_value():
+    return os.environ.get(AUTO_VARIABLE, "").lower()
 
 
 def acquire_line(owner, folder, pid, is_switch):
@@ -195,7 +266,11 @@ def respond(status, printed):
         emit({"systemMessage": UNREADABLE_LEASE_MESSAGE})
         return
     append_exports([(DEVICE_ID_VARIABLE, lease["device_id"], DEVICE_ID_FORM)])
-    emit(context(GRANTED_CONTEXT % dict(lease, device=device_words(lease))))
+    emit(granted_context(lease))
+
+
+def granted_context(lease):
+    return context(GRANTED_CONTEXT % dict(lease, device=device_words(lease)))
 
 
 def usable_lease(printed):
@@ -204,15 +279,18 @@ def usable_lease(printed):
         lease = json.loads(printed)
     except (ValueError, RecursionError):
         return None
+    return lease if is_usable_lease(lease) else None
+
+
+def is_usable_lease(lease):
+    """Whether a lease object's slot is a positive integer and its id, runtime and owner are each in their form."""
     if not isinstance(lease, dict):
-        return None
+        return False
     slot = lease.get("slot")
     if not (isinstance(slot, int) and not isinstance(slot, bool) and slot >= 1):
-        return None
-    for key, form in (("device_id", DEVICE_ID_FORM), ("runtime", RUNTIME_FORM), ("owner", OWNER_FORM)):
-        if not is_in_form(lease.get(key), form):
-            return None
-    return lease
+        return False
+    return all(is_in_form(lease.get(key), form)
+               for key, form in (("device_id", DEVICE_ID_FORM), ("runtime", RUNTIME_FORM), ("owner", OWNER_FORM)))
 
 
 def is_in_form(value, form):
@@ -257,84 +335,6 @@ def newline_owed(env_file):
         return b""
     env_file.seek(size - 1)
     return b"" if env_file.read(1) == b"\n" else b"\n"
-
-
-# MARK: - Detection
-
-def is_ios_project(folder):
-    """Whether `folder` or one of its four nearest ancestors holds a marker, or it holds four or
-    fewer visible subfolders and one of them does. A folder that cannot be listed ends the
-    search as not a project."""
-    entries = entries_of(folder)
-    if entries is None:
-        return False
-    if has_marker(entries) or subfolder_has_marker(folder, entries):
-        return True
-    current = folder
-    for _ in range(ANCESTORS_CHECKED):
-        parent = os.path.dirname(current)
-        if parent == current:
-            return False
-        current = parent
-        entries = entries_of(current)
-        if entries is None:
-            return False
-        if has_marker(entries):
-            return True
-    return False
-
-
-def entries_of(folder):
-    try:
-        return os.listdir(folder)
-    except OSError:
-        return None
-
-
-def has_marker(entries):
-    return any(name.endswith(MARKER_ENDINGS) or name == MARKER_NAME for name in entries)
-
-
-def subfolder_has_marker(folder, entries):
-    """A subfolder that cannot be listed holds no marker."""
-    subfolders = [os.path.join(folder, name) for name in entries
-                  if not name.startswith(".") and os.path.isdir(os.path.join(folder, name))]
-    if len(subfolders) > MOST_SUBFOLDERS_SCANNED:
-        return False
-    return any(has_marker(entries_of(subfolder) or []) for subfolder in subfolders)
-
-
-# MARK: - The owner walk
-
-def session_pid():
-    """The pid of the nearest of the hook script's ancestors, at most 12 read, whose command name
-    is on the session list; None when none is, or `ps` fails first."""
-    pid = os.getppid()
-    limit = float(os.environ.get(PS_TIMEOUT_SEAM, PS_TIMEOUT_SECONDS))
-    for _ in range(MOST_ANCESTORS_READ):
-        if pid <= 1:
-            return None
-        ancestor = parent_and_command(pid, limit)
-        if ancestor is None:
-            return None
-        parent, command = ancestor
-        if os.path.basename(command) in SESSION_COMMANDS:
-            return pid
-        pid = parent
-    return None
-
-
-def parent_and_command(pid, limit):
-    """(parent pid, command) as `ps` prints them for `pid`, or None when it cannot say."""
-    try:
-        result = subprocess.run(["ps", "-o", "ppid=", "-o", "comm=", "-p", str(pid)], stdin=subprocess.DEVNULL,
-                                capture_output=True, timeout=limit)
-    except (OSError, subprocess.SubprocessError):
-        return None
-    parts = result.stdout.decode("utf-8", "replace").strip().split(None, 1)
-    if result.returncode != 0 or len(parts) != 2 or not parts[0].isdigit():
-        return None
-    return int(parts[0]), parts[1]
 
 
 if __name__ == "__main__":

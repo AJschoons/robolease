@@ -11,11 +11,15 @@ Every hook script runs as `/usr/bin/python3 <script> session-start` under
 `ps` first on PATH, a recording `robolease` and `bin/` behind them. The environment file holds
 `export EXAMPLE_EARLIER=1` and a newline unless a test says otherwise. The grant and exit 3 rows
 of check 1 are `tests.test_session_start_grant.EnvironmentFile`'s; the no-spec and
-lease-line rows are the two tests check 7 rewrites."""
+lease-line rows are the two tests check 7 rewrites.
+
+A start in `OrchardApp` leases only with `ROBOLEASE_AUTO=force` (S1, S2),
+which every test here sets unless it names the variable; a start in `notes` runs with it unset, a
+plain start on demand that leases nothing."""
 import unittest
 
 from tests.lease_harness import (
-    AUTO_VARIABLE, EARLIER_ENV_LINE, OWNER, RUNTIME_VARIABLE, HookTestCase, device_id, row, sim,
+    ForcedStart, AUTO_VARIABLE, EARLIER_ENV_LINE, OWNER, RUNTIME_VARIABLE, HookTestCase, device_id, row, sim,
 )
 
 OWNER_LINE = "export ROBOLEASE_OWNER=%s" % OWNER
@@ -23,7 +27,7 @@ LONGEST_OWNER = "s" * 128
 TOO_LONG_OWNER = "s" * 129
 
 
-class OneSlotInOrchardApp(HookTestCase):
+class OneSlotInOrchardApp(ForcedStart, HookTestCase):
     """Slot 1, `Example Sim 1`, listed and free; `OrchardApp` is an iOS project folder and `notes`
     a folder with no marker."""
 
@@ -49,8 +53,8 @@ class OwnerLineWithoutADevice(OneSlotInOrchardApp):
         self.assertEqual([EARLIER_ENV_LINE, OWNER_LINE], self.env_file_lines())
 
     def test_appends_only_the_owner_line__in_a_folder_with_no_marker(self):
-        """a folder that is not an iOS project still names the owner — the session could not acquire by hand as itself (P9 "a folder that is not an iOS project"; U3 check 1)"""
-        self.start_in(self.plain)
+        """a folder that is not an iOS project still names the owner — the session could not acquire by hand as itself (P9 "a folder that is not an iOS project"; U3 check 1). With `ROBOLEASE_AUTO` unset, a plain start on demand (S1)"""
+        self.start_in(self.plain, env=self.hook_env(**{AUTO_VARIABLE: None}))
 
         self.assertEqual([EARLIER_ENV_LINE, OWNER_LINE], self.env_file_lines())
 
@@ -82,13 +86,13 @@ class OwnerForm(OneSlotInOrchardApp):
 
     def test_appends_the_owner_line__for_a_session_id_of_128_characters(self):
         """128 characters is the longest owner the form allows, and it is written (P9 "1 to 128")"""
-        self.start_in(self.plain, owner=LONGEST_OWNER)
+        self.start_in(self.plain, owner=LONGEST_OWNER, env=self.hook_env(**{AUTO_VARIABLE: None}))
 
         self.assertEqual([EARLIER_ENV_LINE, "export ROBOLEASE_OWNER=%s" % LONGEST_OWNER], self.env_file_lines())
 
     def test_writes_no_line__for_a_session_id_of_129_characters(self):
         """129 characters is outside the form: nothing is written (P9 "1 to 128"; "A `session_id` outside the form writes no line")"""
-        self.start_in(self.plain, owner=TOO_LONG_OWNER)
+        self.start_in(self.plain, owner=TOO_LONG_OWNER, env=self.hook_env(**{AUTO_VARIABLE: None}))
 
         self.assertEqual([EARLIER_ENV_LINE], self.env_file_lines())
 
@@ -123,7 +127,7 @@ class TheFilesLastNewline(OneSlotInOrchardApp):
         """`export EXAMPLE_EARLIER=1` with no newline and the owner line stay two lines — joined, the session would export `1export` and no owner (P9; U3 check 2)"""
         self.given_env_file_text(EARLIER_ENV_LINE)
 
-        self.start_in(self.plain)
+        self.start_in(self.plain, env=self.hook_env(**{AUTO_VARIABLE: None}))
 
         self.assertEqual([EARLIER_ENV_LINE, OWNER_LINE], self.env_file_lines())
 
@@ -131,7 +135,7 @@ class TheFilesLastNewline(OneSlotInOrchardApp):
         """a file that ends in a newline gets the owner line straight after it (P9 "does not end in a newline, a newline is written first"; U3 check 2)"""
         self.given_env_file_text(EARLIER_ENV_LINE + "\n")
 
-        self.start_in(self.plain)
+        self.start_in(self.plain, env=self.hook_env(**{AUTO_VARIABLE: None}))
 
         self.assertEqual([EARLIER_ENV_LINE, OWNER_LINE], self.env_file_lines())
 
@@ -139,12 +143,12 @@ class TheFilesLastNewline(OneSlotInOrchardApp):
         """an empty file's first line is the owner line (P9 "When the file is not empty"; U3 check 2)"""
         self.given_env_file_text("")
 
-        self.start_in(self.plain)
+        self.start_in(self.plain, env=self.hook_env(**{AUTO_VARIABLE: None}))
 
         self.assertEqual([OWNER_LINE], self.env_file_lines())
 
     def test_keeps_the_earlier_line_whole_and_appends_both_lines__after_a_grant_when_the_file_has_no_final_newline(self):
-        """a grant after a file with no final newline leaves `export EXAMPLE_EARLIER=1` whole and adds the owner and device lines (P9; the device line "as before"; order between the two assumed Q1)"""
+        """a grant after a file with no final newline leaves `export EXAMPLE_EARLIER=1` whole and adds the owner and device lines (P9; the device line; order between the two assumed Q1)"""
         self.given_env_file_text(EARLIER_ENV_LINE)
 
         self.start_in(self.project)

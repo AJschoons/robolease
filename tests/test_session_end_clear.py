@@ -1,7 +1,7 @@
-"""Session end on `/clear` and `/resume` (D4; rows 15 to 18): with `reason` `clear` or `resume`, and
-a folder where session start would lease, the one `robolease` call is
-`release --owner <session_id> --keep-pid-evidence`; every other session end calls
-`release --owner <session_id>` as before.
+"""Session end on `/clear` and `/resume` (D4; rows 15 to 18; E1, E2): with `reason`
+`clear` or `resume`, and `ROBOLEASE_AUTO` not `off`, the one `robolease` call is
+`release --owner <session_id> --keep-pid-evidence` in any folder; every other session end calls
+`release --owner <session_id>`.
 
 Every hook script runs as `/usr/bin/python3 <script> session-end` under
 `tests.support.scratch_env`, set up by `tests/lease_harness.py`: the fake `xcrun` and the fake
@@ -63,20 +63,20 @@ class ReadsThePayloadsFolder(SessionEnds):
 
         self.assertEqual([KEEPING], self.robolease_calls())
 
-    def test_runs_plain_release__for_clear_whose_cwd_has_no_marker_from_a_project_working_folder(self):
-        """`cwd` `Notes` with the hook running in the project: the payload's folder wins, so nothing is kept — no session start there would inherit (D4)"""
+    def test_runs_release_with_keep_pid_evidence__for_clear_whose_cwd_has_no_marker_from_a_project_working_folder(self):
+        """`cwd` `Notes` with the hook running in the project: the folder does not decide, so the lease is kept (E1 "any folder")"""
         self.session_end(self.end_payload(folder=self.notes, reason="clear"), cwd=self.project)
 
-        self.assertEqual([PLAIN], self.robolease_calls())
+        self.assertEqual([KEEPING], self.robolease_calls())
 
 
 # MARK: - D4 · every other session end gives everything back (rows 16, 18)
 
 class GivesBackOtherwise(SessionEnds):
 
-    def test_runs_plain_release__for_clear_or_resume_where_session_start_would_not_lease(self):
-        """a folder with no marker, or the project with `ROBOLEASE_AUTO=off`: no session start would inherit, so the call is plain `release --owner session-abc` (D4; row 16)"""
-        for folder, variables in ((self.notes, {}), (self.project, {AUTO_VARIABLE: "off"})):
+    def test_runs_plain_release__for_clear_or_resume_when_auto_is_off(self):
+        """the project or a folder with no marker, with `ROBOLEASE_AUTO=off`: the call is plain `release --owner session-abc` (D4; row 16; E2; with the variable unset a markerless folder keeps, E1)"""
+        for folder, variables in ((self.notes, {AUTO_VARIABLE: "off"}), (self.project, {AUTO_VARIABLE: "off"})):
             for reason in ("clear", "resume"):
                 with self.subTest(folder=folder.name, variables=variables, reason=reason):
                     self.assertEqual([PLAIN], self.calls_for(folder, reason, **variables))

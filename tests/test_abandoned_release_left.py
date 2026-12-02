@@ -11,7 +11,7 @@ Now is the clock seam, `CLOCK`."""
 import unittest
 
 from tests.lease_harness import (
-    CLOCK, GONE_PID, OTHER_MODEL, OTHER_OWNER, THIRD_OWNER, HookTestCase, LeaseTestCase, both_streams, lease,
+    ForcedStart, CLOCK, GONE_PID, OTHER_MODEL, OTHER_OWNER, THIRD_OWNER, HookTestCase, LeaseTestCase, both_streams, lease,
     pid_evidence, row, sim, slot_entry, slot_lines_with,
 )
 
@@ -148,7 +148,7 @@ class OtherReasons(LeaseTestCase):
                          (status["reaped"], self.shutdowns()))
 
 
-class OtherReasonsAtSessionStart(HookTestCase):
+class OtherReasonsAtSessionStart(ForcedStart, HookTestCase):
     """The same three-slot pool, slots 1 and 2 held by a gone owner and an expired lease, slot 3 free;
     the session starts in `OrchardApp`, an iOS project folder."""
 

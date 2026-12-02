@@ -9,13 +9,13 @@ Every hook script runs as `/usr/bin/python3 <script> session-start` under
 `OrchardApp`, an iOS project folder."""
 import unittest
 
-from tests.lease_harness import OTHER_OWNER, HookTestCase, lease, row, sim
+from tests.lease_harness import ForcedStart, OTHER_OWNER, HookTestCase, lease, row, sim
 
 STDOUT_CANARY = "stdout-canary-6061"
 STDERR_CANARY = "stderr-canary-7072"
 
 
-class EveryLeasedByOthers(HookTestCase):
+class EveryLeasedByOthers(ForcedStart, HookTestCase):
     """The one slot, `Example Sim 1`, is held by `session-def`, working in `OtherApp`."""
 
     def setUp(self):

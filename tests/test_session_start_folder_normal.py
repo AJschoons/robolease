@@ -7,14 +7,17 @@ Every hook script runs as `/usr/bin/python3 <script> session-start` under
 `tests.support.scratch_env`, set up by `tests/lease_harness.py`: the fake `xcrun` and the fake
 `ps` first on PATH, a recording `robolease` and `bin/` behind them. "Leases" means the store holds
 a lease for the session recording the normal folder and the hook printed a context block;
-"leases nothing" means no output, no lease and no `acquire` run."""
+"leases nothing" means no output, no lease and no `acquire` run.
+
+A plain start leases only with `ROBOLEASE_AUTO=force` (S1, S2), which every
+test here sets unless it names the variable: the folder the lease records is still the normal one."""
 import os
 import unittest
 
-from tests.lease_harness import OWNER, HookTestCase, row, sim
+from tests.lease_harness import ForcedStart, AUTO_VARIABLE, OWNER, HookTestCase, row, sim
 
 
-class OneFreeSlot(HookTestCase):
+class OneFreeSlot(ForcedStart, HookTestCase):
 
     def setUp(self):
         super().setUp()
@@ -51,14 +54,16 @@ class TrailingSlash(OneFreeSlot):
 
         self.assertLeased(result, folder)
 
-    def test_leases_nothing__when_the_marker_is_five_folders_up_and_the_cwd_ends_in_a_slash(self):
-        """`pkg/Sources/Feature/Views/Rows/Cells/` is five folders below the marker: it is still too far (P11; D4; U3 check 5)"""
+    def test_leases_nothing_and_returns_the_no_simulator_yet_block__when_auto_is_unset_five_folders_below_the_marker(self):
+        """`pkg/Sources/Feature/Views/Rows/Cells/` with `ROBOLEASE_AUTO` unset: a plain start on demand leases nothing wherever the marker is, and returns C1 (S1; D2)"""
         self.given_project("pkg", marker="Package.swift")
         folder = self.given_folder("pkg", "Sources", "Feature", "Views", "Rows", "Cells")
 
-        result = self.start_in(str(folder) + "/")
+        result = self.session_start(self.payload(str(folder) + "/"), env=self.hook_env(**{AUTO_VARIABLE: None}))
 
-        self.assertLeasedNothing(result)
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertNoSimulatorYetBlock(self.context_of(result))
+        self.assertEqual(([], []), (self.stored_leases_of(OWNER), self.acquire_calls()))
 
 
 # MARK: - R10 · `..` is taken lexically, no link resolved (P11 "lexically (`os.path.abspath`, no link is resolved) ... `<project>/sub/..` [is] `<project>`")

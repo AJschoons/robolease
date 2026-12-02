@@ -41,6 +41,8 @@ Every `robolease-019-on-request-slots` row of §5 verified on 2026-11-30 on a br
 69dd1eb.
 Every `robolease-022-guard-heredoc` row of §5 verified on 2026-11-30 on a branch based at
 70cb7cf.
+Every `robolease-025-on-demand-lease` row of §5 verified on 2026-12-01 on a branch based at
+eb8863a.
 
 ## 1 · Identity
 
@@ -156,7 +158,6 @@ adds its row:
 | A name on two spec rows | `/usr/bin/python3 -m unittest tests.test_shared_row_name` | `robolease-003-spec-converge-polish` |
 | `rules` | `/usr/bin/python3 -m unittest tests.test_rules` | `robolease-004-claude-adapter` |
 | Session start: a payload it cannot use | `/usr/bin/python3 -m unittest tests.test_session_start_payload` | `robolease-004-claude-adapter` |
-| Session start: `ROBOLEASE_AUTO` and detection | `/usr/bin/python3 -m unittest tests.test_session_start_detection` | `robolease-004-claude-adapter` |
 | Session start: the owner walk | `/usr/bin/python3 -m unittest tests.test_session_start_owner_walk` | `robolease-004-claude-adapter` |
 | Session start: a grant, its forms, the environment file | `/usr/bin/python3 -m unittest tests.test_session_start_grant` | `robolease-004-claude-adapter` |
 | Session start: no device, a start that cannot lease | `/usr/bin/python3 -m unittest tests.test_session_start_refusals` | `robolease-004-claude-adapter` |
@@ -254,6 +255,12 @@ adds its row:
 | Reaping across three kinds | `/usr/bin/python3 -m unittest tests.test_three_kind_reaping` | `robolease-021-android-rebase` |
 | The maintainer's verbs and the guard across three kinds | `/usr/bin/python3 -m unittest tests.test_three_kind_admin` | `robolease-021-android-rebase` |
 | Three kinds in `rules`, the help and the two texts | `/usr/bin/python3 -m unittest tests.test_three_kind_rules` | `robolease-021-android-rebase` |
+| The guard leases a simulator at a session's first need | `/usr/bin/python3 -m unittest tests.test_guard_first_need_lease` | `robolease-025-on-demand-lease` |
+| The guard's answers where it leases nothing | `/usr/bin/python3 -m unittest tests.test_guard_first_need_unchanged` | `robolease-025-on-demand-lease` |
+| Session start on demand, `force` and `off` | `/usr/bin/python3 -m unittest tests.test_session_start_on_demand` | `robolease-025-on-demand-lease` |
+| Session end in any folder | `/usr/bin/python3 -m unittest tests.test_session_end_any_folder` | `robolease-025-on-demand-lease` |
+| A switch start takes a held simulator over, or leases nothing | `/usr/bin/python3 -m unittest tests.test_session_switch_take_over` | `robolease-025-on-demand-lease` |
+| `/clear` across a first-need lease and across nothing held | `/usr/bin/python3 -m unittest tests.test_session_switch_round_trip` | `robolease-025-on-demand-lease` |
 | Personal-details check, whole tree | `/usr/bin/python3 tools/check_personal_details.py`; the runner also runs it with `--commits main..HEAD` | `robolease-000-bootstrap` |
 
 - **Verdict lines**: `Ran N tests in …` then `OK`, or `FAILED (failures=F, errors=E)`; exit code

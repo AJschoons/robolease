@@ -1,8 +1,11 @@
 #!/usr/bin/python3
 """RoboLease's guard for Claude Code: a `PreToolUse` hook, run as `robolease_guard.py` with the
 harness's JSON payload on standard input. It refuses a command aimed at a simulator or a physical
-device the session does not hold by printing a deny decision, and allows one by printing nothing. It reaches
-RoboLease only by running `robolease status --json` from PATH, and exits 0 whatever happens."""
+device the session does not hold by printing a deny decision, and allows one by printing nothing. For a
+session that holds nothing, a command aimed at a simulator first leases it one with a bare `robolease
+acquire`. It reaches RoboLease only by running `robolease status --json` and that `acquire` from PATH,
+and exits 0 whatever happens."""
+import functools
 import json
 import os
 import re
@@ -10,6 +13,13 @@ import shlex
 import subprocess
 import sys
 from collections import namedtuple
+
+try:
+    from robolease_walk import session_pid
+except ImportError:
+    def session_pid():
+        """No walk file beside this script: no session process is found."""
+        return None
 
 COMMAND = "robolease"
 SHELL_TOOL = "Bash"
@@ -19,7 +29,14 @@ SWITCH_VARIABLE = "ROBOLEASE_GUARD"
 SWITCH_OFF = "off"
 STATUS_TIMEOUT_SEAM = "_ROBOLEASE_GUARD_STATUS_TIMEOUT"
 STATUS_TIMEOUT_SECONDS = 10
+ACQUIRE_TIMEOUT_SEAM = "_ROBOLEASE_GUARD_ACQUIRE_TIMEOUT"
+ACQUIRE_TIMEOUT_SECONDS = 20
 NO_POOL = 4
+EXHAUSTED = 3
+AUTO_VARIABLE = "ROBOLEASE_AUTO"
+AUTO_OFF = "off"
+RUNTIME_VARIABLE = "ROBOLEASE_RUNTIME"
+NUL = "\0"
 LEASED = "leased"
 PHYSICAL_KIND = "ios-device"
 
@@ -86,6 +103,8 @@ DEVICECTL_DEVICE_RULE = "an `xcrun devicectl device` command must name a physica
 once, as `--device <id>`, and carry no other single-dash word holding `d`, since `devicectl` may read it as `-d`."
 DEVICECTL_OTHER = "`xcrun devicectl` runs only `list`, `help`, `device info` and `device` commands aimed at \
 a physical device this session holds, with no option before the subcommand."
+# The rules that mean "aimed at a simulator, but not a held one": only these lease at first need.
+SIMULATOR_RULES = (SIMCTL_DEVICE, XCODEBUILD_DESTINATION, XCODEBUILD_TEST, TOOL_INPUT)
 
 REFUSED = "RoboLease refused this command: %s"
 HELD_ONE = " This session holds the simulator %s: aim `xcrun simctl` at that id, and `xcodebuild` at \
@@ -99,6 +118,10 @@ HELD_PHYSICAL_SEVERAL = " This session holds the physical devices %s: aim `xcrun
 HELD_NONE = " This session holds no device: `robolease acquire --owner %s` leases one and prints its \
 device_id."
 HELD_NONE_UNNAMED = " This session holds no device it can name."
+LEASED_NOW = " RoboLease has now leased the simulator %s to this session: aim `xcrun simctl` at that id, and \
+`xcodebuild` at `-destination id=%s`. Write the id out, since `$ROBOLEASE_DEVICE_ID` is not set."
+NONE_TO_LEASE = " The pool had no simulator to lease to this session: use no simulator, and tell the person \
+that none could be leased."
 RULES = " `robolease rules` prints the rules."
 FAILED = "RoboLease refused this command: its guard failed while reading it." + RULES
 
@@ -149,11 +172,7 @@ def judge_command(command, payload):
     """The reason to refuse `command`, or None to allow it."""
     if not names_a_judged_tool(command):
         return None
-    held = held_ids(payload)
-    if held is NO_POOL:
-        return None
-    rule = refusal_rule(command, held)
-    return None if rule is None else reason_for(rule, held, owner_of(payload))
+    return judge(functools.partial(refusal_rule, command), payload)
 
 
 def judge_tool_input(tool_input, payload):
@@ -161,12 +180,92 @@ def judge_tool_input(tool_input, payload):
     and no `device` is allowed before anything is read."""
     if "udid" not in tool_input and "device" not in tool_input:
         return None
+    return judge(functools.partial(tool_input_rule, tool_input), payload)
+
+
+def tool_input_rule(tool_input, held):
+    if "device" not in tool_input and is_held(tool_input.get("udid"), held.simulators, held.variable):
+        return None
+    return TOOL_INPUT
+
+
+def judge(rule_for, payload):
+    """The reason to refuse, given `rule_for`, which names the rule that refuses for what is held,
+    or None to allow. A session that holds nothing and is refused by a simulator rule is first
+    leased a simulator, and judged again holding it."""
     held = held_ids(payload)
     if held is NO_POOL:
         return None
-    if "device" not in tool_input and is_held(tool_input.get("udid"), held.simulators):
+    rule = rule_for(NOTHING_HELD if held is None else held)
+    if rule is None:
         return None
-    return reason_for(TOOL_INPUT, held, owner_of(payload))
+    owner = owner_of(payload)
+    if held is None or not may_lease_for(rule, held):
+        return reason_for(rule, NOTHING_HELD if held is None else held, owner)
+    return first_need_reason(rule, rule_for, owner, payload)
+
+
+def may_lease_for(rule, held):
+    """Whether a refusal by `rule`, for a session `status` shows holding `held`, leases it a
+    simulator: nothing held, a simulator rule, and leasing not turned off."""
+    return (rule in SIMULATOR_RULES and not held.simulators and not held.physical
+            and os.environ.get(AUTO_VARIABLE, "").lower() != AUTO_OFF)
+
+
+def first_need_reason(rule, rule_for, owner, payload):
+    """Leases a simulator to `owner` and returns the reason to refuse the command holding it, or
+    None to allow it; when nothing was leased, the reason for a session that holds nothing."""
+    status, printed = run_acquire(owner, folder_of(payload))
+    if status == EXHAUSTED:
+        return REFUSED % rule + NONE_TO_LEASE + RULES
+    device = leased_device_id(printed) if status == 0 else None
+    if device is None:
+        return reason_for(rule, NOTHING_HELD, owner)
+    # The device variable stands for nothing here: the agent's shell never received the new id.
+    rule = rule_for(Held((device,), (), False))
+    return None if rule is None else REFUSED % rule + LEASED_NOW % (device, device) + RULES
+
+
+def folder_of(payload):
+    """The payload's `cwd` made absolute, else the guard's own working folder."""
+    folder = payload.get("cwd")
+    if not isinstance(folder, str) or not folder or NUL in folder:
+        return os.getcwd()
+    return os.path.abspath(folder)
+
+
+def run_acquire(owner, folder):
+    """(exit status, standard output) of a bare `robolease acquire` for `owner`; (None, None) when
+    it could not run or outlasted its limit."""
+    argv = [COMMAND, "acquire", "--owner", owner, "--cwd", folder]
+    pid = session_pid()
+    if pid is not None:
+        argv.extend(["--owner-pid", str(pid)])
+    runtime = os.environ.get(RUNTIME_VARIABLE)
+    if runtime:
+        argv.extend(["--runtime", runtime])
+    limit = float(os.environ.get(ACQUIRE_TIMEOUT_SEAM, ACQUIRE_TIMEOUT_SECONDS))
+    try:
+        result = subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, timeout=limit)
+    except (OSError, subprocess.SubprocessError):
+        return None, None
+    return result.returncode, result.stdout
+
+
+def leased_device_id(printed):
+    """The device id of the lease line `acquire` printed, when the line is an object whose slot is
+    a positive number and whose `device_id` is in its form; else None."""
+    try:
+        lease = json.loads(printed)
+    except (ValueError, RecursionError):
+        return None
+    if not isinstance(lease, dict):
+        return None
+    slot = lease.get("slot")
+    if not (isinstance(slot, int) and not isinstance(slot, bool) and slot >= 1):
+        return None
+    device = lease.get("device_id")
+    return device if is_in_form(device, DEVICE_ID_FORM) else None
 
 
 def reason_for(rule, held, owner):
@@ -206,32 +305,34 @@ def is_in_form(value, form):
     return isinstance(value, str) and form.fullmatch(value) is not None
 
 
-Held = namedtuple("Held", "simulators physical")
-NOTHING_HELD = Held((), ())
+# `variable`: whether the device variable stands for a held simulator: so for what `status` shows,
+# not for a lease the guard has just taken, whose id no shell has received.
+Held = namedtuple("Held", "simulators physical variable")
+NOTHING_HELD = Held((), (), True)
 
 
 def held_ids(payload):
     """NO_POOL when `robolease status` exits 4; else the device ids, in their form, of the slots it
     shows leased to the payload's session, sorted, physical devices apart from simulators; a slot
-    with no `kind` is a simulator. Nothing held when it cannot say."""
+    with no `kind` is a simulator. None when it cannot say."""
     status, printed = run_status()
     if status == NO_POOL:
         return NO_POOL
     owner = owner_of(payload)
     if status != 0 or owner is None:
-        return NOTHING_HELD
+        return None
     try:
         report = json.loads(printed)
     except (ValueError, RecursionError):
-        return NOTHING_HELD
+        return None
     slots = report.get("slots") if isinstance(report, dict) else None
     if not isinstance(slots, list):
-        return NOTHING_HELD
+        return None
     leased = [slot for slot in slots
               if isinstance(slot, dict) and slot.get("owner") == owner and slot.get("state") == LEASED
               and is_in_form(slot.get("device_id"), DEVICE_ID_FORM)]
     return Held(tuple(sorted({slot["device_id"] for slot in leased if slot.get("kind") != PHYSICAL_KIND})),
-                tuple(sorted({slot["device_id"] for slot in leased if slot.get("kind") == PHYSICAL_KIND})))
+                tuple(sorted({slot["device_id"] for slot in leased if slot.get("kind") == PHYSICAL_KIND})), True)
 
 
 def run_status():
@@ -246,12 +347,12 @@ def run_status():
     return result.returncode, result.stdout
 
 
-def is_held(word, ids):
-    """Whether `word` names one of `ids`: one in either letter case, or the device variable while
-    there is one."""
+def is_held(word, ids, variable):
+    """Whether `word` names one of `ids`: one in either letter case, or, with `variable`, the device
+    variable while there is one."""
     if not isinstance(word, str):
         return False
-    return is_one_of(word, ids) or (bool(ids) and word in DEVICE_VARIABLE_WORDS)
+    return is_one_of(word, ids) or (variable and bool(ids) and word in DEVICE_VARIABLE_WORDS)
 
 
 def is_one_of(word, ids):
@@ -417,11 +518,11 @@ def segment_rule(words, held):
     if name in OPAQUE_COMMANDS:
         return opaque_rule(words)
     if name == "simctl":
-        return simctl_rule(rest, held.simulators)
+        return simctl_rule(rest, held.simulators, held.variable)
     if name == "devicectl":
         return devicectl_rule(rest, held.physical)
     if name == "xcodebuild":
-        return xcodebuild_rule(rest, held.simulators + held.physical)
+        return xcodebuild_rule(rest, held.simulators + held.physical, held.variable)
     if name in KILLERS:
         return KILL if any("simulator" in word.lower() for word in rest) else None
     if name == "robolease-admin":
@@ -433,7 +534,7 @@ def opaque_rule(words):
     return OPAQUE if mentions_judged_tool(" ".join(words)) else None
 
 
-def simctl_rule(rest, held):
+def simctl_rule(rest, held, variable):
     if rest and rest[0].startswith("-"):
         return OPAQUE
     if not rest or rest[0].lower() in READING_SUBCOMMANDS:
@@ -441,9 +542,9 @@ def simctl_rule(rest, held):
     if rest[0].lower() in POOL_SUBCOMMANDS:
         return SIMCTL_POOL
     arguments = rest[1:]
-    if not any(is_held(word, held) for word in arguments):
+    if not any(is_held(word, held, variable) for word in arguments):
         return SIMCTL_DEVICE
-    if any(word.lower() in ANY_DEVICE_WORDS or (SIMULATOR_ID_SHAPE.fullmatch(word) and not is_held(word, held))
+    if any(word.lower() in ANY_DEVICE_WORDS or (SIMULATOR_ID_SHAPE.fullmatch(word) and not is_held(word, held, variable))
            for word in arguments):
         return SIMCTL_DEVICE
     return None
@@ -492,23 +593,23 @@ def is_short_device_option(lowered):
     return DEVICE_OPTION_SHORT_LETTER in lowered[1:].partition("=")[0]
 
 
-def xcodebuild_rule(rest, held):
+def xcodebuild_rule(rest, held, variable):
     destinations = [rest[index + 1] if index + 1 < len(rest) else ""
                     for index, word in enumerate(rest) if word == DESTINATION_FLAG]
     if not destinations:
         return XCODEBUILD_TEST if any(word in TEST_ACTIONS for word in rest) else None
-    if all(is_allowed_destination(destination, held) for destination in destinations):
+    if all(is_allowed_destination(destination, held, variable) for destination in destinations):
         return None
     return XCODEBUILD_DESTINATION
 
 
-def is_allowed_destination(destination, held):
+def is_allowed_destination(destination, held, variable):
     """Whether a destination names a held id, is generic, or is the Mac."""
     if destination.startswith(GENERIC_DESTINATION):
         return True
     for part in destination.split(","):
         key, _, value = part.strip().partition("=")
-        if (key == "id" and is_held(value, held)) or (key == "platform" and value.lower() == "macos"):
+        if (key == "id" and is_held(value, held, variable)) or (key == "platform" and value.lower() == "macos"):
             return True
     return False
 

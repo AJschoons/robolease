@@ -1,37 +1,41 @@
 # RoboLease for Claude Code
 
-This adapter gives each Claude Code session that starts in an iOS project one pool simulator, and
-gives it back when the session ends, and refuses commands aimed at a simulator the session does
-not hold. `/clear` and the interactive `/resume` keep the session's device, booted, under the
-session id that follows. It is three hooks and a skill:
+By default this adapter leases a Claude Code session one pool simulator when the session first aims
+a command at a simulator ([When a session leases](#when-a-session-leases) gives the other
+settings), gives it back when the session ends, and refuses commands aimed at a simulator the
+session does not hold. `/clear` and the interactive `/resume` keep the session's simulator, booted,
+under the session id that follows. It is three hooks and a skill:
 
-- **Session start** runs `robolease acquire` for the session. On a grant, the session is told the
-  device's id and how to aim `simctl` and `xcodebuild` at it. It never gets a slot the pool spec
-  marks `"on_request": true`; only `--slot N` on `acquire` or `run` leases one. When no pool device
-  is free, the session is told to use no simulator, and the person sees one message saying so.
-  When `acquire` fails, the person sees one message and the session gets no device. When
-  `acquire` grants a lease the hook cannot read, the lease is held until session end, the session
-  is not told its device, and the person sees one message.
+- **Session start** leases nothing, in any folder: it tells the session that it holds no simulator
+  yet and how it will get one, unless `ROBOLEASE_AUTO` or `ROBOLEASE_GUARD` is `off`. After `/clear`
+  or `/resume`, unless `ROBOLEASE_AUTO` is `off`, it takes over the simulator the session held, and
+  tells the session its id; after compaction it tells the session the id of the simulator it holds. Under `ROBOLEASE_AUTO=force` it runs `robolease acquire` at every start;
+  see [When a session leases](#when-a-session-leases).
+- **The guard** is set to run before each shell command and each call to the desktop app's simulator
+  tool, and refuses one aimed at a device the session does not hold. When the session holds nothing
+  and the command is aimed at a simulator, the guard first leases the session a simulator; see
+  [The guard](#the-guard).
 - **Session end** starts `robolease release` for the session, waits for it at most one second,
   and lets it finish on its own after that. Each device it gives back is shut down. On `/clear`
-  or `/resume`, in a folder where session start would lease, it keeps each lease that records a
-  process, and the session start that follows, under the new session id, takes over those that
-  record that session's process: the same device, still booted. `/clear` and `/resume` are told
-  apart by the `reason` and `source` fields in the hooks' input, which Claude Code's hooks
-  documentation (https://code.claude.com/docs/en/hooks) lists.
-- **The guard** is set to run before each shell command and each call to the desktop app's simulator
-  tool, and refuses one aimed at a device the session does not hold; see [The guard](#the-guard).
-- **The skill** tells the agent where its device id is and what to do without one.
+  or `/resume`, unless `ROBOLEASE_AUTO` is `off`, it keeps each lease that records a process, and
+  the session start that follows, under the new session id, takes over the leases that record that
+  session's process: the same device, still booted. `/clear` and `/resume` are told apart by the
+  `reason` and `source` fields in the hooks' input, which Claude Code's hooks documentation
+  (https://code.claude.com/docs/en/hooks) lists; that is from the documentation, not run here.
+- **The skill** tells the agent what each session-start block means and where its device id is.
+
+Neither session start nor the guard ever leases a slot the pool spec marks `"on_request": true`, a
+physical device or an Android emulator; only `acquire` or `run` asked for one by `--slot` or
+`--kind` leases one.
 
 The hook script reaches RoboLease only by running the `robolease` command. **`robolease` must be
-on the `PATH` that Claude Code runs hooks with**; without it, a session start that would lease
-shows a message, session end does nothing, and the guard refuses every command that touches a
-device.
+on the `PATH` that Claude Code runs hooks with**; without it, a session start under `force` shows a
+message, session end does nothing, and the guard refuses every command that touches a device.
 
 **When the path the hooks name holds no checkout**, because it was moved or deleted, the guard
 refuses nothing and says nothing: each guard command checks for the guard script and exits 0
 without running anything when it is not there. Session start and session end fail, so the session
-starts with no device, and the person sees the hook's error. This is not the case of a `robolease`
+is told nothing and leases nothing, and the person sees the hook's error. This is not the case of a `robolease`
 missing from `PATH` above. That a hook's error is shown to the person, and that a tool call goes
 ahead when its hook exits 0 and prints nothing, are Claude Code's, from its documentation.
 
@@ -59,14 +63,45 @@ Code's, from its documentation; this repository's tests do not run them.
 
 ## When a session leases
 
-Session start leases when the session's folder is an iOS project: it, or one of its four nearest
-parent folders, holds an `.xcodeproj`, an `.xcworkspace` or a `Package.swift`; or it has at most
-four subfolders not starting with `.`, and one of them holds one.
+`ROBOLEASE_AUTO` decides, whatever the session's folder holds:
+
+- **Unset, or any value but `off` and `force`: on demand.** Session start leases nothing and tells
+  the session it holds no simulator yet. The first command the session aims at a simulator, while it
+  holds no device, makes the guard run `robolease acquire` for it: the command is refused once, and
+  the refusal names the device now leased; a command aimed at that very device runs. When no pool
+  simulator can be leased, the command is refused, the refusal says so, and the session's next
+  simulator command asks again. The guard never waits for a device.
+- **`force`.** Session start runs `robolease acquire` for the session. On a grant, the session is
+  told the device's id and how to aim `simctl` and `xcodebuild` at it. When no pool device is free,
+  the session is told to use no simulator, and the person sees one message saying so. When
+  `acquire` fails, the person sees one message and the session gets no device. When `acquire`
+  grants a lease the hook cannot read, the lease is held until session end, the session is not told
+  its device, and the person sees one message. A session that holds nothing still leases on demand.
+- **`off`.** Nothing is leased for the session: not at session start, not by the guard. The guard
+  still refuses commands aimed at a device the session does not hold, and when the session holds
+  none its refusal names the `acquire` line.
+
+Letter case is ignored. With `ROBOLEASE_GUARD=off` the guard neither refuses nor leases, so on
+demand nothing leases at a first command, and session start does not say that one will.
+
+**After `/clear` or `/resume`**, on demand, session start looks for the session's process; when it
+finds it, it reads `robolease status --json`, taking at most 10 seconds. When it shows a simulator leased with the session process's pid as its evidence,
+session start runs `robolease acquire --inherit`, which makes the new session id the owner of every
+held lease that records that process, and the session is told the simulator's id as under `force`.
+Under `force`, a switch start runs `acquire --inherit` whenever it finds the session's process,
+without reading `status` first. Otherwise it leases nothing and tells the session
+it holds no simulator yet. At session end `ROBOLEASE_AUTO` decides only whether a `/clear` or
+`/resume` keeps the device; any other session end gives the leases back whatever it says.
+
+**After compaction**, on demand, session start reads `robolease status --json`, taking at most 10
+seconds. When the session's id holds a simulator, the session is told that simulator's id as under
+`force`, with no `acquire` and no `ROBOLEASE_DEVICE_ID`; otherwise it is told it holds no simulator
+yet.
 
 | Variable | Effect |
 |---|---|
-| `ROBOLEASE_AUTO` | `off`: never lease. `force`: lease in any folder. Unset or anything else: lease in an iOS project. Letter case is ignored. At session end it decides only whether a `/clear` or `/resume` keeps the device; any other session end gives the leases back whatever it says |
-| `ROBOLEASE_RUNTIME` | The runtime to ask for, e.g. `iOS 26.5`; unset or empty, the pool's default |
+| `ROBOLEASE_AUTO` | `off`, `force`, or on demand, as above |
+| `ROBOLEASE_RUNTIME` | The runtime to ask for, e.g. `iOS 26.5`, at session start and by the guard; unset or empty, the pool's default |
 
 When Claude Code gives the hook its `CLAUDE_ENV_FILE`, the hook writes these into it, and the
 session's later shell commands get them:
@@ -74,9 +109,11 @@ session's later shell commands get them:
 | Variable | Value |
 |---|---|
 | `ROBOLEASE_OWNER` | The session's id, the owner of its leases; set at every session start, leased or not, when the id is 1 to 128 of `A-Z a-z 0-9 . _ : -` |
-| `ROBOLEASE_DEVICE_ID` | The leased device's id; set only on a grant |
+| `ROBOLEASE_DEVICE_ID` | The leased device's id; set only when session start is granted a device: under `force`, or by a take-over after `/clear` or `/resume` |
 
-`robolease run` sets its own `ROBOLEASE_DEVICE_ID` for the command it wraps.
+**A device the guard leases is not in `$ROBOLEASE_DEVICE_ID`.** The guard cannot change the
+session's environment, so the id reaches the agent only in the guard's refusal, and the agent writes
+it out in later commands. `robolease run` sets its own `ROBOLEASE_DEVICE_ID` for the command it wraps.
 
 ## The guard
 
@@ -122,11 +159,23 @@ desktop app's simulator tool, a call whose `udid` is a held simulator runs, and 
 other `udid` or a `device` is refused.
 
 The refusal says why, and names the device the session holds, or the `acquire` line when it
-holds none; a refusal because the guard itself failed says only that. The guard learns what the
-session holds from `robolease status --json`. When `status` exits 4, because the machine has no
-pool spec or none of its devices is listed, the guard refuses nothing. When it cannot read what
-the session holds, because `robolease` is missing, fails or takes more than 10 seconds, it refuses
-every command that touches a device.
+holds none and the guard did not lease one; a refusal because the guard itself failed says only
+that. The guard learns what the session holds from `robolease status --json`. When `status` exits
+4, because the machine has no pool spec or none of its devices is listed, the guard refuses nothing.
+When it cannot read what the session holds, because `robolease` is missing, fails or takes more than
+10 seconds, it refuses every command that touches a device, and leases nothing.
+
+**Leasing at first need.** When the session holds no device of any kind, its session id is 1 to 128
+of `A-Z a-z 0-9 . _ : -`, `ROBOLEASE_AUTO` is not `off`, and a command is refused for being aimed
+at a simulator (`xcrun simctl` naming no held simulator, an `xcodebuild` destination or
+`xcodebuild test` with none, or the simulator tool), the guard runs `robolease acquire --owner <session id> --cwd <folder>`, with `--owner-pid` when it finds
+the session's process and `--runtime` from `ROBOLEASE_RUNTIME`, and waits at most 20 seconds for it.
+It then judges the command again with that device held, once. A command aimed at the new device runs;
+any other is refused, and the refusal names the device now leased to the session. When `acquire`
+exits 3, the refusal says the pool had no simulator to lease. When `acquire` fails another way, the
+refusal is the one for a session that holds nothing. A command refused for any other reason, such as
+`killall Simulator` or `robolease-admin`, leases nothing. In the judgment after a lease
+`$ROBOLEASE_DEVICE_ID` does not count as the new device, since the shell does not have it.
 
 The guard is not access control. It sees only the commands Claude Code routes through the hook,
 and a script, another tool or a command in another form reaches the simulator unseen. A refused
@@ -134,7 +183,7 @@ command it should have allowed can be passed in another form, or the person turn
 
 | Variable | Effect |
 |---|---|
-| `ROBOLEASE_GUARD` | `off`, in any letter case, in the guard's environment: the guard refuses nothing. Unset or anything else: it is on |
+| `ROBOLEASE_GUARD` | `off`, in any letter case, in the guard's environment: the guard refuses and leases nothing. In session start's environment: an on-demand start with nothing to take over, and no held simulator to name after compaction, says nothing. Unset or anything else: it is on |
 
 That a hook's refusal stops the command and is shown to the agent is Claude Code's, from its
 documentation; whether hooks run for the desktop app's simulator tool is not stated in the
@@ -158,26 +207,31 @@ run is untested.
 - Leasing is cooperative. A lease keeps other RoboLease users off a device, and the guard refuses
   the commands it can read; neither stops every way a session can use a device it does not hold.
 - A session that is killed gives nothing back at its end. The next `acquire`, `release`,
-  `status` or `run` reaps its lease once the session's process is gone, or, when session start
-  could not find that process, 12 hours after the session last started. Its device is not
-  shut down.
+  `status` or `run` reaps its lease once the session's process is gone, or, when the hook or the
+  guard that leased it could not find that process, 12 hours after the lease was last renewed. Its
+  device is not shut down.
 - A release cut short, such as session end's `release` killed before its shutdown, leaves the
   lease `releasing`. After 120 seconds the next `acquire`, `run`, `release`,
   `robolease-admin release --force` or `robolease-admin reap` shuts that device down and frees the
   slot; `status` and `robolease-admin converge` leave it.
 - When the session start after a `/clear` or `/resume` does not take the kept lease over, because
-  `acquire` fails, `robolease` is not on the `PATH`, or session start does not find the session's
-  process this time, the lease stays with the old session id until the session's process exits
-  and the lease is reaped; its device is not shut down then. `robolease status` shows it, and
+  `acquire` fails, `status` cannot be read, `robolease` is not on the `PATH`, or session start does
+  not find the session's process this time, the lease stays with the old session id until the
+  session's process exits and the lease is reaped; its device is not shut down then. `robolease status` shows it, and
   `robolease release --owner <old session id>` gives it back.
 - A lease that records no process lives by a time limit, so `/clear` and `/resume` give it back
-  and shut its device down, as session end does, and the session that follows is leased a device
-  anew: a lease gotten by hand in a session that session start gave none, and a lease session
-  start granted when it did not find the session's process.
+  and shut its device down, as session end does, and the session that follows holds no simulator
+  until its first simulator command leases one: a lease gotten by hand, and a lease session start
+  or the guard took when it did not find the session's process. Whether the guard finds the
+  session's process in a real Claude Code session has not been run; when it does not, every
+  `/clear` costs the session its simulator.
+- After a lease the guard took, `$ROBOLEASE_DEVICE_ID` is empty in the session's shell, yet the guard
+  counts the word as the held simulator in later commands, as it does for every held simulator. Such
+  a command is allowed and its tool gets an empty device argument. Write the id out.
 - `robolease acquire --owner "$ROBOLEASE_OWNER"` run by hand in a session that already holds its
   device renews that lease onto a time limit; `/clear` or `/resume` then gives the device back.
 - A session resumed at launch, with `--resume` or `--continue`, is expected to be a new process,
-  which has not been observed: session start grants it a device as any session start does. The
-  interactive `/resume` keeping the device has not been run in a real session. On `/clear`,
+  which has not been observed: no lease records that process, so on demand session start leases
+  nothing. The interactive `/resume` keeping the device has not been run in a real session. On `/clear`,
   session end's hook was seen finishing before session start's on one Claude Code version; the
   documentation read does not state the order, and either order keeps the device.
