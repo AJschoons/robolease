@@ -6,28 +6,33 @@ description: Which iOS simulator this session may use, and what to do when it ha
 # RoboLease
 
 Simulators on this machine are shared by every session through a pool. A session usually starts
-holding none, and is leased one when it first aims `xcrun simctl`, `xcodebuild` or the simulator
-tool at a simulator. The session-start context block says which case this session is in:
+holding none, with no RoboLease context block, and is leased one when it first aims `xcrun simctl`,
+`xcodebuild` or the simulator tool at a simulator.
 
-- **`RoboLease: no simulator yet`:** this session holds no simulator yet; after compaction a
-  session that holds one is shown the next block instead. Run the simulator command the
-  task needs, aimed at the simulator you want. It is usually refused once, and the refusal names
-  the device id RoboLease has just leased to this session. Run the command again with that id,
-  written out: as the device argument of `xcrun simctl`, and as `-destination id=<id>` for
-  `xcodebuild`. `$ROBOLEASE_DEVICE_ID` is not set for that device, so write the id out.
+**No RoboLease context block** is the usual start. When the task needs a simulator, run the
+simulator command it needs, aimed at the simulator you want. It is usually refused once, and the
+refusal names the device id RoboLease has just leased to this session. Run the command again with
+that id, written out: as the device argument of `xcrun simctl`, and as `-destination id=<id>` for
+`xcodebuild`. `$ROBOLEASE_DEVICE_ID` is not set for that device, so write the id out.
+
+A context block, when there is one:
+
 - **`RoboLease: this session holds an iOS simulator`:** the block names the device and gives its
-  id; aim every tool at that id. The same id is usually in `$ROBOLEASE_DEVICE_ID`, but that
-  variable may be missing; the context block is the source to trust.
+  id; aim every tool at that id. The same id may be in `$ROBOLEASE_DEVICE_ID`, but that variable
+  may be missing; the context block is the source to trust.
 - **`RoboLease: no iOS simulator for this session`:** no pool device was free. Use no simulator,
   and tell the person.
 
 **A refusal that names a device** this session holds, or has just been leased: aim the command at
-that id (one of them, when it names several) and run it again. **A refusal that says the pool had no simulator to lease:** use no
-simulator, and tell the person. Another simulator command later asks for one again.
+that id (one of them, when it names several) and run it again. **A refusal that says the pool had
+no simulator to lease:** use no simulator, and tell the person. Another simulator command later
+asks for one again.
 
-**There is no RoboLease context block:** leasing or the guard is turned off, a lease that
-`ROBOLEASE_AUTO=force` asked for at session start failed, or the hook failed. Use no simulator you
-do not hold. When the task needs one, get it by hand as `robolease rules` says. For
+**When nothing leases for you:** a refusal that names the `acquire` line, with no device leased,
+means RoboLease leased this session nothing.
+`ROBOLEASE_GUARD=off` for the session means nothing refuses or leases, so a simulator command runs
+on whatever it names. In either case use no simulator you do not hold, and when the task needs
+one, get it by hand as `robolease rules` says. For
 one command, `robolease run -- <command>` leases a device to it and gives the device back when the
 command ends. For a device kept across commands, `robolease acquire --owner "$ROBOLEASE_OWNER"`
 leases one to this session; aim every tool at the `device_id` it prints. When `$ROBOLEASE_OWNER` is

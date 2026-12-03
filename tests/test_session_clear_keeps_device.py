@@ -154,8 +154,8 @@ class ResumeAtLaunch(HookTestCase):
     """Slots 1 and 2 free; `ExampleApp`, an iOS project folder; the ancestors `zsh` then `claude`,
     every pid with a readable start time."""
 
-    def test_leases_nothing_and_returns_the_no_simulator_yet_block__for_source_resume_with_nothing_held_before(self):
-        """`resume` with no session end before and nothing in the store: no `acquire`, no stored lease, and the "no simulator yet" block — on demand a switch start takes over only what was held (T2 "the session held nothing")"""
+    def test_leases_nothing_and_prints_nothing__for_source_resume_with_nothing_held_before(self):
+        """`resume` with no session end before and nothing in the store: no `acquire`, no stored lease, and nothing printed — on demand a switch start takes over only what was held (T2 "the session held nothing"; 026's D10)"""
         self.given_clock(CLOCK)
         self.given_spec([row(1, "Example Sim 1"), row(2, "Example Sim 2")])
         self.given_devices(sim("Example Sim 1", 1), sim("Example Sim 2", 2))
@@ -165,9 +165,8 @@ class ResumeAtLaunch(HookTestCase):
 
         result = self.session_start(self.payload(project, source="resume"), cwd=project)
 
-        self.assertEqual(0, result.returncode, result.stderr)
         self.assertEqual(([], []), (self.acquire_calls(), self.stored_leases()))
-        self.assertNoSimulatorYetBlock(self.context_of(result))
+        self.assertPrintsNothing(result)
 
 
 if __name__ == "__main__":

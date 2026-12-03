@@ -54,15 +54,14 @@ class TrailingSlash(OneFreeSlot):
 
         self.assertLeased(result, folder)
 
-    def test_leases_nothing_and_returns_the_no_simulator_yet_block__when_auto_is_unset_five_folders_below_the_marker(self):
-        """`pkg/Sources/Feature/Views/Rows/Cells/` with `ROBOLEASE_AUTO` unset: a plain start on demand leases nothing wherever the marker is, and returns C1 (S1; D2)"""
+    def test_leases_nothing_and_prints_nothing__when_auto_is_unset_five_folders_below_the_marker(self):
+        """`pkg/Sources/Feature/Views/Rows/Cells/` with `ROBOLEASE_AUTO` unset: a plain start on demand leases nothing wherever the marker is, and prints nothing (S1; D2; 026's D10)"""
         self.given_project("pkg", marker="Package.swift")
         folder = self.given_folder("pkg", "Sources", "Feature", "Views", "Rows", "Cells")
 
         result = self.session_start(self.payload(str(folder) + "/"), env=self.hook_env(**{AUTO_VARIABLE: None}))
 
-        self.assertEqual(0, result.returncode, result.stderr)
-        self.assertNoSimulatorYetBlock(self.context_of(result))
+        self.assertPrintsNothing(result)
         self.assertEqual(([], []), (self.stored_leases_of(OWNER), self.acquire_calls()))
 
 

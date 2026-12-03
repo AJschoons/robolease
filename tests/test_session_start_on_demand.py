@@ -1,9 +1,9 @@
-"""A session starts with nothing (S1 to S3, S5, S6; corrections K4 to K6): on
+"""A session starts with nothing (S1 to S3, S5, S6; corrections K4 to K6; 026's D10): on
 demand — `ROBOLEASE_AUTO` unset or any value but `off` and `force`, letter case ignored — a plain
-start runs no `robolease` command in any folder, exports the owner and returns the "no simulator
-yet" block (C1) with nothing for the person; `force` leases; `off`, and on demand
-with the guard off, print nothing; a switch start on demand after a session that held nothing
-runs no `acquire` and returns the same block (T2).
+start runs no `robolease` command in any folder, exports the owner and prints nothing, with the
+guard on or off (026's D10, which took away the "no simulator yet" block); `force` leases; `off`
+prints nothing; a switch start on demand after a session that held nothing runs no `acquire` and
+prints nothing (T2; 026's D10).
 
 Every hook script runs as `/usr/bin/python3 <script> session-start` under
 `tests.support.scratch_env`, set up by `tests/lease_harness.py`: the fake `xcrun` and the fake
@@ -40,38 +40,25 @@ class OneFreeSlot(HookTestCase):
         return self.session_start(self.payload(folder, owner=owner, source=source), env=self.hook_env(**variables),
                                   cwd=folder)
 
-    def assertOnlyContext(self, result):
-        """Exit 0 and one object whose only key is `hookSpecificOutput`, for `SessionStart`: no
-        `systemMessage`. Returns the context."""
-        self.assertEqual(0, result.returncode, result.stderr)
-        document = self.printed_object(result)
-        self.assertEqual(["hookSpecificOutput"], sorted(document), result.stdout)
-        self.assertEqual("SessionStart", document["hookSpecificOutput"].get("hookEventName"), result.stdout)
-        return self.context_of(result)
 
-
-# MARK: - S1 · a plain start on demand leases nothing and returns C1
+# MARK: - S1 · a plain start on demand leases nothing and prints nothing (026's D10)
 
 class PlainStartOnDemand(OneFreeSlot):
 
-    def test_returns_the_no_simulator_yet_block_and_no_system_message__in_an_ios_project(self):
-        """`OrchardApp`, holding `App.xcodeproj`, `ROBOLEASE_AUTO` unset: one object with C1 as `additionalContext`, no `systemMessage`, exit 0 (S1; D16 C1; D17)"""
-        context = self.assertOnlyContext(self.start(self.project))
+    def test_prints_nothing__in_an_ios_project(self):
+        """`OrchardApp`, holding `App.xcodeproj`, `ROBOLEASE_AUTO` unset: exit 0 and nothing printed, no block and no `systemMessage` (S1; 026's D10 "prints nothing: no context block, no message for the person")"""
+        self.assertPrintsNothing(self.start(self.project))
 
-        self.assertNoSimulatorYetBlock(context)
+    def test_prints_nothing__in_an_empty_folder(self):
+        """`Empty`, `ROBOLEASE_AUTO` unset: exit 0 and nothing printed (S1 "any folder, an iOS project or not"; 026's D10)"""
+        self.assertPrintsNothing(self.start(self.empty))
 
-    def test_returns_the_no_simulator_yet_block_and_no_system_message__in_an_empty_folder(self):
-        """`Empty`, `ROBOLEASE_AUTO` unset: the same shape and C1 (S1 "any folder, an iOS project or not")"""
-        context = self.assertOnlyContext(self.start(self.empty))
+    def test_prints_the_same__in_an_ios_project_and_in_an_empty_folder(self):
+        """the output does not depend on the folder: nothing, in both (S1 "print the same block"; 026's D10)"""
+        in_project = self.start(self.project)
+        in_empty = self.start(self.empty)
 
-        self.assertNoSimulatorYetBlock(context)
-
-    def test_returns_the_same_block__in_an_ios_project_and_in_an_empty_folder(self):
-        """the block does not depend on the folder (S1 "print the same block")"""
-        in_project = self.context_of(self.start(self.project))
-        in_empty = self.context_of(self.start(self.empty))
-
-        self.assertEqual(in_project, in_empty)
+        self.assertEqual(("", ""), (in_project.stdout, in_empty.stdout))
 
     def test_runs_no_robolease_command_and_stores_no_lease__in_an_ios_project_or_an_empty_folder(self):
         """neither start runs `robolease`, and the store holds no lease for the session (S1 "No `robolease` command runs"; "lease nothing")"""
@@ -87,38 +74,40 @@ class PlainStartOnDemand(OneFreeSlot):
 
         self.assertEqual([EARLIER_ENV_LINE, OWNER_LINE], self.env_file_lines())
 
-    def test_returns_the_block_and_runs_nothing__for_auto_values_other_than_off_and_force(self):
-        """`ROBOLEASE_AUTO` `on`, `yes` and empty are on demand too, in the iOS project (K6 "unset or any value but `off` and `force`")"""
+    def test_prints_nothing_and_runs_nothing__for_auto_values_other_than_off_and_force(self):
+        """`ROBOLEASE_AUTO` `on`, `yes` and empty are on demand too, in the iOS project: nothing printed, no `robolease` call (K6 "unset or any value but `off` and `force`"; 026's D10)"""
         for auto in ON_DEMAND[1:]:
             with self.subTest(auto=auto):
                 before = len(self.robolease_calls())
-                context = self.assertOnlyContext(self.start(self.project, auto=auto))
 
-                self.assertNoSimulatorYetBlock(context)
+                result = self.start(self.project, auto=auto)
+
+                self.assertPrintsNothing(result)
                 self.assertEqual([], self.robolease_calls()[before:])
 
-    def test_returns_the_block_and_runs_nothing__for_source_fork_or_none(self):
-        """`fork` and no `source` are plain starts too (Language: "Plain start — a session start that is not a switch"; S1); `compact` reads status (tests.test_session_compact_start)"""
+    def test_prints_nothing_and_runs_nothing__for_source_fork_or_none(self):
+        """`fork` and no `source` are plain starts too: nothing printed, no `robolease` call (Language: "Plain start — a session start that is not a switch"; S1; 026's D10); `compact` reads status (tests.test_session_compact_start)"""
         for source in ("fork", ABSENT):
             with self.subTest(source=source):
                 before = len(self.robolease_calls())
-                context = self.assertOnlyContext(self.start(self.project, source=source))
 
-                self.assertNoSimulatorYetBlock(context)
+                result = self.start(self.project, source=source)
+
+                self.assertPrintsNothing(result)
                 self.assertEqual([], self.robolease_calls()[before:])
 
 
-# MARK: - S1 with K4 · any usable session id gets C1; only one in the owner form is exported
+# MARK: - S1 with K4 · any usable session id prints nothing; only one in the owner form is exported
 
 class SessionIdOutsideTheOwnerForm(OneFreeSlot):
 
-    def test_returns_the_block_and_runs_no_robolease_command__for_ids_outside_the_owner_form(self):
-        """`session abc`, 129 letters and `session/abc` — text, not empty, no NUL — still get C1, and nothing runs (K4)"""
+    def test_prints_nothing_and_runs_no_robolease_command__for_ids_outside_the_owner_form(self):
+        """`session abc`, 129 letters and `session/abc` — text, not empty, no NUL — print nothing as any plain start does, and nothing runs (K4; 026's D10)"""
         for owner in OUT_OF_FORM_IDS:
             with self.subTest(owner=owner):
-                context = self.assertOnlyContext(self.start(self.project, owner=owner))
+                result = self.start(self.project, owner=owner)
 
-                self.assertNoSimulatorYetBlock(context)
+                self.assertPrintsNothing(result)
                 self.assertEqual([], self.robolease_calls())
 
     def test_writes_no_line__for_ids_outside_the_owner_form(self):
@@ -191,7 +180,7 @@ class Off(OneFreeSlot):
 class OnDemandWithTheGuardOff(OneFreeSlot):
 
     def test_prints_nothing_runs_no_robolease_and_appends_only_the_owner_line__with_robolease_guard_off(self):
-        """`ROBOLEASE_AUTO` unset and `ROBOLEASE_GUARD` `off` or `OFF`, in `OrchardApp`: as S3 — C1 would be false, since nothing leases at first need (K5, S6)"""
+        """`ROBOLEASE_AUTO` unset and `ROBOLEASE_GUARD` `off` or `OFF`, in `OrchardApp`: as S3 (K5, S6; 026's D10 "with the guard on or off")"""
         for guard in ("off", "OFF"):
             with self.subTest(guard=guard):
                 self.given_env_file_text(EARLIER_ENV_LINE + "\n")
@@ -203,7 +192,7 @@ class OnDemandWithTheGuardOff(OneFreeSlot):
                                  result.stderr)
 
 
-# MARK: - T2 · a switch start after holding nothing leases nothing
+# MARK: - T2 · a switch start after holding nothing leases nothing and prints nothing
 
 class SwitchStartOnDemand(OneFreeSlot):
 
@@ -211,18 +200,18 @@ class SwitchStartOnDemand(OneFreeSlot):
         super().setUp()
         self.claude_pid = self.given_ancestors(ZSH, "claude")[1]
 
-    def test_runs_no_acquire_and_returns_the_no_simulator_yet_block__for_clear_or_resume_when_the_session_held_nothing(self):
-        """`clear` and `resume` in `Empty`, `ROBOLEASE_AUTO` unset or `on`, an empty store and the session process found: no `acquire`, and one object holding C1 alone — `--inherit` with nothing to take over would lease a device the session never asked for (T2 "the session held nothing"; K6)"""
+    def test_runs_no_acquire_and_prints_nothing__for_clear_or_resume_when_the_session_held_nothing(self):
+        """`clear` and `resume` in `Empty`, `ROBOLEASE_AUTO` unset or `on`, an empty store and the session process found: no `acquire`, and nothing printed — `--inherit` with nothing to take over would lease a device the session never asked for (T2 "the session held nothing"; K6; 026's D10)"""
         for auto in (None, "on"):
             for source in ("clear", "resume"):
                 with self.subTest(auto=auto, source=source):
                     self.given_store()
                     before = len(self.acquire_calls())
 
-                    context = self.assertOnlyContext(self.start(self.empty, auto=auto, source=source))
+                    result = self.start(self.empty, auto=auto, source=source)
 
                     self.assertEqual([], self.acquire_calls()[before:])
-                    self.assertNoSimulatorYetBlock(context)
+                    self.assertPrintsNothing(result)
 
 
 if __name__ == "__main__":

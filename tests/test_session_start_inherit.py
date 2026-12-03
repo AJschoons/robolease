@@ -1,7 +1,7 @@
 """Session start after `/clear` or `/resume` (D5, D7; rows 19, 19a, 19b, 24): with `source` `clear`
 or `resume` and a session process found by the owner walk, the one `acquire` call carries
 `--inherit` beside `--owner-pid`; any other `source`, none, or no session process, and the line has no
-`--inherit`. The granted context block says that `/clear` and `/resume` keep the device.
+`--inherit`. The granted context block says neither `/clear` nor `/resume` (026's D13).
 
 Every hook script runs as `/usr/bin/python3 <script> session-start` under
 `tests.support.scratch_env`, set up by `tests/lease_harness.py`: the fake `xcrun` and the fake
@@ -77,16 +77,15 @@ class NoSessionFound(FreeSlotInAProject):
                 self.assertEqual((False, None), (INHERIT in argv, self.owner_pid_in(argv)))
 
 
-# MARK: - D7 · the context block says what /clear and /resume do (row 24)
+# MARK: - D7 as 026's D13 changes it · the context block promises nothing of /clear and /resume (row 24)
 
 class GrantedContext(FreeSlotInAProject):
 
-    def test_names_clear_and_resume__in_the_granted_context(self):
-        """the block holds `/clear` and `/resume` — otherwise the agent is told its device goes back at a `/clear` (D7; row 24)"""
+    def test_names_neither_clear_nor_resume__in_the_granted_context(self):
+        """the block holds neither `/clear` nor `/resume` — outside the terminal CLI `/clear` keeps no device, so the promise would be false (026's D13 "No block says `/clear` or `/resume` keeps the device"; row 24)"""
         context = self.context_of(self.session_start(self.payload(self.project)))
 
-        self.assertIn("/clear", context)
-        self.assertIn("/resume", context)
+        self.assertEqual([], [text for text in ("/clear", "/resume") if text in context], context)
 
 
 if __name__ == "__main__":

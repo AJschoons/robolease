@@ -16,9 +16,9 @@ from collections import namedtuple
 
 try:
     from robolease_walk import session_pid
-except ImportError:
+except Exception:
     def session_pid():
-        """No walk file beside this script: no session process is found."""
+        """A walk file that is missing, does not compile or raises: no session process is found."""
         return None
 
 COMMAND = "robolease"
@@ -84,6 +84,15 @@ DATA_WRITERS = ("cat", "tee")
 WRITER_SEPARATOR_CHARACTERS = frozenset(";&|\n")
 QUOTES = "'\""
 ESCAPE = "\\"
+CONTINUATION = "\\\n"
+# Inside `${…}` bash pairs quotes its own way, which `quoted_spans` does not model.
+PARAMETER_EXPANSION = "${"
+# A quoted pattern after one of these, written as the segment's whole first word, is text.
+PATTERN_COMMANDS = ("grep", "egrep", "fgrep", "rg")
+PATTERN_STAND_IN = "x"
+# Same length as `<<`, so the text the exception reads keeps the command's offsets.
+HEREDOC_AS_REDIRECTION = "< "
+WORD_BREAKS = " \t\r"
 TEST_ACTIONS = ("test", "test-without-building")
 DESTINATION_FLAG = "-destination"
 GENERIC_DESTINATION = "generic/"
@@ -118,8 +127,11 @@ HELD_PHYSICAL_SEVERAL = " This session holds the physical devices %s: aim `xcrun
 HELD_NONE = " This session holds no device: `robolease acquire --owner %s` leases one and prints its \
 device_id."
 HELD_NONE_UNNAMED = " This session holds no device it can name."
-LEASED_NOW = " RoboLease has now leased the simulator %s to this session: aim `xcrun simctl` at that id, and \
-`xcodebuild` at `-destination id=%s`. Write the id out, since `$ROBOLEASE_DEVICE_ID` is not set."
+LEASED_NOW = " RoboLease has now leased the simulator %s to this session, as owner %s: aim `xcrun simctl` at \
+that id, and `xcodebuild` at `-destination id=%s`. Write the id out, since `$ROBOLEASE_DEVICE_ID` is not set."
+VARIABLE_UNREAD = " The guard does not read shell variables: write the device id into the command itself."
+# The rules whose refusal says the guard does not read a shell variable naming the device.
+VARIABLE_RULES = (SIMCTL_DEVICE, XCODEBUILD_DESTINATION, DEVICECTL_DEVICE_RULE)
 NONE_TO_LEASE = " The pool had no simulator to lease to this session: use no simulator, and tell the person \
 that none could be leased."
 RULES = " `robolease rules` prints the rules."
@@ -172,7 +184,7 @@ def judge_command(command, payload):
     """The reason to refuse `command`, or None to allow it."""
     if not names_a_judged_tool(command):
         return None
-    return judge(functools.partial(refusal_rule, command), payload)
+    return judge(functools.partial(refusal_rule, command), payload, functools.partial(names_variable, command))
 
 
 def judge_tool_input(tool_input, payload):
@@ -180,7 +192,7 @@ def judge_tool_input(tool_input, payload):
     and no `device` is allowed before anything is read."""
     if "udid" not in tool_input and "device" not in tool_input:
         return None
-    return judge(functools.partial(tool_input_rule, tool_input), payload)
+    return judge(functools.partial(tool_input_rule, tool_input), payload, None)
 
 
 def tool_input_rule(tool_input, held):
@@ -189,10 +201,11 @@ def tool_input_rule(tool_input, held):
     return TOOL_INPUT
 
 
-def judge(rule_for, payload):
+def judge(rule_for, payload, variable_for):
     """The reason to refuse, given `rule_for`, which names the rule that refuses for what is held,
     or None to allow. A session that holds nothing and is refused by a simulator rule is first
-    leased a simulator, and judged again holding it."""
+    leased a simulator, and judged again holding it. `variable_for`, when given, says whether the
+    refused command names the device by a shell variable."""
     held = held_ids(payload)
     if held is NO_POOL:
         return None
@@ -201,7 +214,8 @@ def judge(rule_for, payload):
         return None
     owner = owner_of(payload)
     if held is None or not may_lease_for(rule, held):
-        return reason_for(rule, NOTHING_HELD if held is None else held, owner)
+        held = NOTHING_HELD if held is None else held
+        return reason_for(rule, held, owner, variable_for is not None and variable_for(held))
     return first_need_reason(rule, rule_for, owner, payload)
 
 
@@ -220,10 +234,10 @@ def first_need_reason(rule, rule_for, owner, payload):
         return REFUSED % rule + NONE_TO_LEASE + RULES
     device = leased_device_id(printed) if status == 0 else None
     if device is None:
-        return reason_for(rule, NOTHING_HELD, owner)
+        return reason_for(rule, NOTHING_HELD, owner, False)
     # The device variable stands for nothing here: the agent's shell never received the new id.
     rule = rule_for(Held((device,), (), False))
-    return None if rule is None else REFUSED % rule + LEASED_NOW % (device, device) + RULES
+    return None if rule is None else REFUSED % rule + LEASED_NOW % (device, owner, device) + RULES
 
 
 def folder_of(payload):
@@ -268,9 +282,12 @@ def leased_device_id(printed):
     return device if is_in_form(device, DEVICE_ID_FORM) else None
 
 
-def reason_for(rule, held, owner):
+def reason_for(rule, held, owner, is_variable):
+    """The refusal by `rule` for a session holding `held`; with `is_variable`, and a device held,
+    it says the guard does not read the shell variable the command names its device by."""
     if held.simulators or held.physical:
-        instead = simulators_held(held.simulators) + physical_held(held.physical)
+        instead = (simulators_held(held.simulators) + physical_held(held.physical)
+                   + (VARIABLE_UNREAD if is_variable else ""))
     elif owner is not None:
         instead = HELD_NONE % owner
     else:
@@ -364,22 +381,201 @@ def is_one_of(word, ids):
 def refusal_rule(command, held):
     """The rule that refuses `command`, or None when every segment is allowed. A here-document body
     that is only data is not judged; the rest of the command is."""
+    return refusal(command, held)[0]
+
+
+def refusal(command, held):
+    """(the rule that refuses `command`, the words of the segment it refuses), or (None, None).
+    An unreadable command's segment is None. A command the exception holds for is judged with each
+    pattern word written `x`, but only when its text names a tool: the exception must never refuse
+    a command the guard allows without it."""
+    replaced = replaced_command(command)
+    if replaced is not None and mentions_judged_tool(command.replace(CONTINUATION, "")):
+        command = replaced
     rest = without_data_body(command)
     text = (command if rest is None else rest).replace("\\\n", "")
     words = readable_words(text)
     if words is None:
-        return OPAQUE if mentions_judged_tool(text) else None
+        return (OPAQUE, None) if mentions_judged_tool(text) else (None, None)
     for segment in segments(words):
         rule = segment_rule(segment, held) or segment_rule(before_comment(segment), held)
         if rule is not None:
-            return rule
-    return None
+            return rule, segment
+    return None, None
+
+
+def names_variable(command, held):
+    """Whether the segment of `command` that a device rule refuses holds a word with a `$`, the
+    device variable written alone or as an `id=` value aside."""
+    rule, segment = refusal(command, held)
+    if rule not in VARIABLE_RULES:
+        return False
+    return any("$" in word and not (rule != DEVICECTL_DEVICE_RULE and is_device_variable_word(word))
+               for word in segment)
+
+
+def is_device_variable_word(word):
+    if word in DEVICE_VARIABLE_WORDS:
+        return True
+    return any(part.strip().partition("=")[::2] in (("id", variable) for variable in DEVICE_VARIABLE_WORDS)
+               for part in word.split(","))
 
 
 def readable_words(text):
     """The words of `text`, or None when the guard cannot read it."""
     is_opaque = any(mark in text for mark in OPAQUE_MARKS) or LITERAL_PUNCTUATION.search(text) is not None
     return None if is_opaque else split_words(text)
+
+
+# MARK: - The exception: a quoted pattern of a pattern command
+
+def replaced_command(command):
+    """`command` with each pattern word written `x`, when the exception holds for it; else None."""
+    spans = pattern_word_spans(command)
+    if spans is None:
+        return None
+    for start, end in reversed(spans):
+        command = command[:start] + PATTERN_STAND_IN + command[end:]
+    return command
+
+
+def pattern_word_spans(command):
+    """The (start, end) in `command` of each pattern word, or None unless: the text holds no comment
+    mark, continuation, opaque mark or `${`; every quote is closed; every backslash before punctuation is
+    inside a quoted span of a pattern word; and a here-document's pattern words follow its closing
+    line. A pattern word is a word after a pattern command, as written, that holds a backslash
+    before punctuation inside a quoted span."""
+    read = exception_text(command)
+    if read is None:
+        return None
+    text, tail_start, tail_offset = read
+    if (COMMENT_MARK in text or CONTINUATION in text or PARAMETER_EXPANSION in text
+            or any(mark in text for mark in OPAQUE_MARKS)):
+        return None
+    matches = list(LITERAL_PUNCTUATION.finditer(text))
+    if not matches or any(match.group(1) for match in matches):
+        return None
+    spans = quoted_spans(text)
+    extents = word_extents(text, split_words(text))
+    if spans is None or extents is None:
+        return None
+    words = [ExtentWord(text[start:end], start, end) for start, end in extents]
+    pattern = [word for word in pattern_words(text, words)
+               if any(word.start <= start and end <= word.end and holds_escaped_punctuation(text[start:end])
+                      for start, end in spans)]
+    for match in matches:
+        if not any(word.start <= start <= match.start() and match.end() <= end <= word.end
+                   for word in pattern for start, end in spans):
+            return None
+    if any(word.start < tail_start for word in pattern):
+        return None
+    return [(word.start + tail_offset, word.end + tail_offset) for word in pattern]
+
+
+def exception_text(command):
+    """(the text the exception reads, where its part after a here-document starts, what to add to
+    an offset there for the command's), or None when the command holds a `<<` and no here-document
+    is found where `without_data_body` finds one. The body and closing line are left out of the
+    text, and its `<<` is read as a redirection."""
+    if HEREDOC_OPERATOR not in command:
+        return command, 0, 0
+    operator = command.find(HEREDOC_OPERATOR)
+    line_end = command.find("\n", operator)
+    if operator < 0 or line_end < 0 or not is_operator(command[:line_end], operator):
+        return None
+    delimiter = HEREDOC_DELIMITER.match(command, operator + len(HEREDOC_OPERATOR), line_end)
+    if delimiter is None or command[line_end - 1] == ESCAPE:
+        return None
+    word = delimiter.group(1) or delimiter.group(2) or delimiter.group(3)
+    lines = command[line_end + 1:].split("\n")
+    if word not in lines:
+        return None
+    closing = lines.index(word)
+    after_closing = line_end + 1 + sum(len(line) + 1 for line in lines[:closing + 1])
+    head = command[:operator] + HEREDOC_AS_REDIRECTION + command[operator + len(HEREDOC_OPERATOR):line_end]
+    return head + "\n" + command[after_closing:], line_end + 1, after_closing - (line_end + 1)
+
+
+def quoted_spans(text):
+    """The (start, end) of each quoted span's characters, quotes excluded, found in one pass in
+    which a backslash outside single quotes takes the next character with it; None when the pass
+    ends inside a span."""
+    spans = []
+    quote = ""
+    start = 0
+    index = 0
+    while index < len(text):
+        character = text[index]
+        if character == ESCAPE and quote != "'":
+            index += 2
+            continue
+        if character in QUOTES and quote in ("", character):
+            if quote:
+                spans.append((start, index))
+            start = index + 1
+            quote = "" if quote else character
+        index += 1
+    return None if quote else spans
+
+
+def word_extents(text, words):
+    """The (start, end) in `text` of each of `words`, the text's words as `split_words` gives them,
+    or None when the extents found do not each split to the word at their place."""
+    if words is None:
+        return None
+    extents = []
+    index = 0
+    while index < len(text):
+        if text[index] in WORD_BREAKS:
+            index += 1
+            continue
+        start = index
+        index = word_end(text, index)
+        extents.append((start, index))
+    if len(extents) != len(words) or any(split_words(text[start:end]) != [word]
+                                         for (start, end), word in zip(extents, words)):
+        return None
+    return extents
+
+
+def word_end(text, index):
+    """Where the word or punctuation run starting at `index` ends."""
+    if text[index] in PUNCTUATION_CHARACTERS:
+        while index < len(text) and text[index] in PUNCTUATION_CHARACTERS:
+            index += 1
+        return index
+    quote = ""
+    while index < len(text):
+        character = text[index]
+        if character == ESCAPE and quote != "'":
+            index += 2
+            continue
+        if not quote and (character in WORD_BREAKS or character in PUNCTUATION_CHARACTERS):
+            return index
+        if character in QUOTES and quote in ("", character):
+            quote = "" if quote else character
+        index += 1
+    return len(text)
+
+
+class ExtentWord(str):
+    """A word of the text, with where it stands in it."""
+
+    def __new__(cls, written, start, end):
+        word = super().__new__(cls, split_words(written)[0])
+        word.start, word.end = start, end
+        return word
+
+
+def pattern_words(text, words):
+    """The words after the first of each segment whose first word is a pattern command as written."""
+    for segment in segments(words):
+        if text[segment[0].start:segment[0].end] in PATTERN_COMMANDS:
+            yield from segment[1:]
+
+
+def holds_escaped_punctuation(span):
+    return any(match.group(1) is None for match in LITERAL_PUNCTUATION.finditer(span))
 
 
 def without_data_body(command):

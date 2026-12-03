@@ -2,9 +2,9 @@
 """RoboLease's Claude Code hook script, run as `robolease_hook.py session-start` or `session-end`
 with the harness's JSON payload on standard input. A session start leases nothing unless
 `ROBOLEASE_AUTO` is `force`, or a `/clear` or `/resume` start finds a simulator lease its process
-held to take over; a start after compaction names the simulator the session already holds. It
-reaches RoboLease only by running the `robolease` command on PATH, and exits 0 whatever happens: a
-failed hook must not stop the session."""
+held to take over; a start after compaction names the simulator the session already holds, and any
+other start prints nothing. It reaches RoboLease only by running the `robolease` command on PATH, and
+exits 0 whatever happens: a failed hook must not stop the session."""
 import json
 import os
 import re
@@ -13,9 +13,9 @@ import sys
 
 try:
     from robolease_walk import session_pid
-except ImportError:
+except Exception:
     def session_pid():
-        """No walk file beside this script: no session process is found."""
+        """A walk file that is missing, does not compile or raises: no session process is found."""
         return None
 
 COMMAND = "robolease"
@@ -43,9 +43,6 @@ ENV_FILE_VARIABLE = "CLAUDE_ENV_FILE"
 OWNER_VARIABLE = "ROBOLEASE_OWNER"
 DEVICE_ID_VARIABLE = "ROBOLEASE_DEVICE_ID"
 
-GUARD_VARIABLE = "ROBOLEASE_GUARD"
-GUARD_OFF = "off"
-
 STATUS_TIMEOUT_SEAM = "_ROBOLEASE_HOOK_STATUS_TIMEOUT"
 STATUS_TIMEOUT_SECONDS = 10
 SIMULATOR_KIND = "ios-simulator"
@@ -69,16 +66,20 @@ owner %(owner)s. Its device id is %(device_id)s.
 - Aim every tool at that id: it is the device argument of `xcrun simctl`, \
 `-destination id=%(device_id)s` for `xcodebuild`, and the value of `$ROBOLEASE_DEVICE_ID`.
 - Use no other device, and never name `booted` or `all` as a device.
-- The device goes back to the pool, and is shut down, when this session ends; `/clear` and \
-`/resume` keep it, booted, for the session that follows.
+- The device goes back to the pool, and is shut down, when this session ends.
 - `robolease rules` prints the full rules."""
 
-NO_SIMULATOR_YET_CONTEXT = """## RoboLease: no simulator yet
+# After compaction the hook cannot tell whether the session's shell ever received the device id.
+COMPACT_CONTEXT = """## RoboLease: this session holds an iOS simulator
 
-This session holds no simulator yet. RoboLease leases it one when it first aims `xcrun simctl`, \
-`xcodebuild` or the simulator tool at a simulator: that first command is usually refused once, and \
-the refusal names the device id. Write that id out in every later command, since \
-`$ROBOLEASE_DEVICE_ID` is not set. `robolease rules` prints the rules."""
+This session holds the pool device %(device)s, slot %(slot)d, runtime %(runtime)s, leased to \
+owner %(owner)s. Its device id is %(device_id)s.
+
+- Aim every tool at that id, written out: it is the device argument of `xcrun simctl`, and \
+`-destination id=%(device_id)s` for `xcodebuild`.
+- Use no other device, and never name `booted` or `all` as a device.
+- The device goes back to the pool, and is shut down, when this session ends.
+- `robolease rules` prints the full rules."""
 
 EXHAUSTED_CONTEXT = """## RoboLease: no iOS simulator for this session
 
@@ -142,13 +143,11 @@ def session_start(payload):
     if auto != AUTO_FORCE and source == COMPACT:
         held = held_simulator(owner)
         if held is not None:
-            emit(granted_context(held))
+            emit(lease_context(COMPACT_CONTEXT, held))
             return
     is_switch = source in SWITCHES
     pid = session_pid() if auto == AUTO_FORCE or is_switch else None
     if auto != AUTO_FORCE and not (pid is not None and has_lease_to_take_over(pid)):
-        if os.environ.get(GUARD_VARIABLE, "").lower() != GUARD_OFF:
-            emit(context(NO_SIMULATOR_YET_CONTEXT))
         return
     try:
         result = subprocess.run(acquire_line(owner, folder, pid, is_switch), stdin=subprocess.DEVNULL,
@@ -266,11 +265,11 @@ def respond(status, printed):
         emit({"systemMessage": UNREADABLE_LEASE_MESSAGE})
         return
     append_exports([(DEVICE_ID_VARIABLE, lease["device_id"], DEVICE_ID_FORM)])
-    emit(granted_context(lease))
+    emit(lease_context(GRANTED_CONTEXT, lease))
 
 
-def granted_context(lease):
-    return context(GRANTED_CONTEXT % dict(lease, device=device_words(lease)))
+def lease_context(template, lease):
+    return context(template % dict(lease, device=device_words(lease)))
 
 
 def usable_lease(printed):

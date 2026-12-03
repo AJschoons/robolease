@@ -2,8 +2,7 @@
 start whose `source` is `clear` or `resume` reads `robolease status --json` when the owner walk finds
 the session's process, P, and runs `acquire --inherit` only when the report shows a slot to take
 over: kind `ios-simulator` or none, not on request, `leased`, pid evidence for P, a device id in its
-form, and an owner in its form. Otherwise it returns the "no simulator yet" block exactly as a plain
-start does. At a switch, `force` runs `acquire --inherit`, when it finds the session's process, without reading `status`, and `off` runs nothing.
+form, and an owner in its form. Otherwise it prints nothing, as a plain start does (026's D10). At a switch, `force` runs `acquire --inherit`, when it finds the session's process, without reading `status`, and `off` runs nothing.
 
 Every hook script runs as `/usr/bin/python3 <script> session-start` under
 `tests.support.scratch_env`, set up by `tests/lease_harness.py`: the fake `xcrun` and the fake `ps`
@@ -72,12 +71,6 @@ class SwitchStarts(HookTestCase):
         return self.session_start(self.payload(self.empty, source=source),
                                   env=self.on_demand_env(**variables) if env is None else env, cwd=self.empty)
 
-    def plain_start_object(self, env=None):
-        """The object a plain start (`startup`) in `Empty` prints under `env`: S1's."""
-        result = self.session_start(self.payload(self.empty, source="startup"),
-                                    env=self.on_demand_env() if env is None else env, cwd=self.empty)
-        return self.printed_object(result)
-
     def forced_start_object(self, env=None):
         """The object a `force` plain start in `Empty` prints: the granted or refusal answer for whatever
         `acquire` gives it (S2)."""
@@ -85,13 +78,6 @@ class SwitchStarts(HookTestCase):
                                     env=self.on_demand_env(**{AUTO_VARIABLE: "force"}) if env is None else env,
                                     cwd=self.empty)
         return self.printed_object(result)
-
-    def assertS1Block(self, result, env=None):
-        """Exit 0, and the printed object is the one a plain start prints under the same `env`, the
-        C1 block (T2–T4 "The C1 block, as S1")."""
-        self.assertEqual(0, result.returncode, result.stderr)
-        self.assertEqual(self.plain_start_object(env), self.printed_object(result))
-        self.assertNoSimulatorYetBlock(self.context_of(result))
 
     def the_one_acquire(self, before=0):
         calls = self.acquire_calls()[before:]
@@ -174,14 +160,14 @@ class TakeOverFromTheStore(SwitchStarts):
         self.assertIn(OWNER, context)
         self.assertEqual(DEVICE_PREFIX + device_id(2), self.env_file_lines()[-1])
 
-    def test_runs_no_acquire_and_returns_s1s_block__when_the_only_lease_has_time_limit_evidence(self):
-        """slot 2 held by `session-old` with time-limit evidence: no `acquire`, S1's object, slot 2 still `session-old`'s — `--inherit` would grant a fresh device instead (T2 "it held only a time-limit lease")"""
+    def test_runs_no_acquire_and_prints_nothing__when_the_only_lease_has_time_limit_evidence(self):
+        """slot 2 held by `session-old` with time-limit evidence: no `acquire`, nothing printed, slot 2 still `session-old`'s — `--inherit` would grant a fresh device instead (T2 "it held only a time-limit lease")"""
         self.given_slot_2_held()
 
         result = self.switch_start()
 
         self.assertEqual([], self.acquire_calls())
-        self.assertS1Block(result)
+        self.assertPrintsNothing(result)
         self.assertEqual([(2, OLD_OWNER)], [(entry["slot"], entry["owner"]) for entry in self.stored_leases()])
 
 
@@ -250,7 +236,7 @@ class SlotsToTakeOver(CannedPool):
                 self.assertIn(INHERIT, self.the_one_acquire(before))
 
 
-# MARK: - T2 · nothing to take over: no `acquire`, S1's block
+# MARK: - T2 · nothing to take over: no `acquire`, nothing printed (026's D10)
 
 class NothingToTakeOver(CannedPool):
 
@@ -264,27 +250,27 @@ class NothingToTakeOver(CannedPool):
         result = self.switch_start()
 
         self.assertEqual([], self.acquire_calls())
-        self.assertS1Block(result)
+        self.assertPrintsNothing(result)
 
-    def test_runs_no_acquire_and_returns_s1s_block__when_the_only_pid_entry_is_a_physical_device(self):
+    def test_runs_no_acquire_and_prints_nothing__when_the_only_pid_entry_is_a_physical_device(self):
         """the only entry with P's evidence is `ios-device`: no `acquire` — the session asked for hardware, not a simulator (T2 "a physical device"; K8)"""
         self.assertTakesNothing(take_over_entry(self.claude_pid, slot=5, kind="ios-device",
                                                 device_id=PHONE_UDID))
 
-    def test_runs_no_acquire_and_returns_s1s_block__when_the_only_pid_entry_is_on_request(self):
+    def test_runs_no_acquire_and_prints_nothing__when_the_only_pid_entry_is_on_request(self):
         """the only entry with P's evidence carries `"on_request": true`: no `acquire` — `--inherit` would lease a second device (T2 "an on-request slot"; K8; Landmines)"""
         self.assertTakesNothing(take_over_entry(self.claude_pid, on_request=True))
 
-    def test_runs_no_acquire_and_returns_s1s_block__when_the_only_pid_entry_is_an_android_emulator(self):
+    def test_runs_no_acquire_and_prints_nothing__when_the_only_pid_entry_is_an_android_emulator(self):
         """the only entry with P's evidence is `android-emulator`: no `acquire` (K8 "`kind` `ios-simulator` or no `kind`")"""
         self.assertTakesNothing(take_over_entry(self.claude_pid, slot=11, kind="android-emulator",
                                                 device_id="emulator-5600"))
 
-    def test_runs_no_acquire_and_returns_s1s_block__when_the_pid_evidence_names_another_process(self):
+    def test_runs_no_acquire_and_prints_nothing__when_the_pid_evidence_names_another_process(self):
         """a slot like T1's but with pid 4102: no `acquire` — another session's device is not this one's (K8 "`"pid": P`")"""
         self.assertTakesNothing(take_over_entry(self.claude_pid + 1))
 
-    def test_runs_no_acquire_and_returns_s1s_block__when_the_pid_entry_is_starting_or_releasing(self):
+    def test_runs_no_acquire_and_prints_nothing__when_the_pid_entry_is_starting_or_releasing(self):
         """P's evidence on a `starting` or `releasing` slot: no `acquire` (K8 "`state` `leased`"; K3)"""
         for state in ("starting", "releasing"):
             with self.subTest(state=state):
@@ -300,26 +286,26 @@ class NoSessionProcess(CannedPool):
         self.given_status_shows(free_entry(), take_over_entry(self.claude_pid))
         self.given_acquire_grants()
 
-    def test_runs_no_robolease_command_and_returns_s1s_block__when_no_ancestor_is_the_session(self):
-        """ancestors `zsh`, `bash`: no `robolease` call at all, S1's object — there is no pid to take a lease over by (T3)"""
+    def test_runs_no_robolease_command_and_prints_nothing__when_no_ancestor_is_the_session(self):
+        """ancestors `zsh`, `bash`: no `robolease` call at all, nothing printed — there is no pid to take a lease over by (T3)"""
         self.given_ancestors(ZSH, "bash")
 
         result = self.switch_start()
 
         self.assertEqual([], self.robolease_calls())
-        self.assertS1Block(result)
+        self.assertPrintsNothing(result)
 
-    def test_runs_no_robolease_command_and_returns_s1s_block__when_ps_fails(self):
+    def test_runs_no_robolease_command_and_prints_nothing__when_ps_fails(self):
         """`ps` fails for the hook script's parent: as T3 (T3; G4 "or `ps` fails")"""
         self.ps.set_failing(self.given_ancestors(ZSH, "claude")[0])
 
         result = self.switch_start()
 
         self.assertEqual([], self.robolease_calls())
-        self.assertS1Block(result)
+        self.assertPrintsNothing(result)
 
 
-# MARK: - T4 and the limit · a `status` that cannot be used: no `acquire`, S1's block
+# MARK: - T4 and the limit · a `status` that cannot be used: no `acquire`, nothing printed (026's D10)
 
 class StatusUnusable(CannedPool):
 
@@ -327,16 +313,16 @@ class StatusUnusable(CannedPool):
         super().setUp()
         self.given_acquire_grants()
 
-    def test_returns_s1s_block__when_robolease_is_not_on_path(self):
-        """no `robolease` on PATH: S1's object, not a "not found" message (T4 "`status` cannot run")"""
+    def test_prints_nothing__when_robolease_is_not_on_path(self):
+        """no `robolease` on PATH: nothing printed, not a "not found" message (T4 "`status` cannot run"; 026's D10)"""
         env = self.hook_env_without_robolease(**{AUTO_VARIABLE: None, RUNTIME_VARIABLE: None, GUARD_VARIABLE: None})
 
         result = self.switch_start(env=env)
 
-        self.assertS1Block(result, env=env)
+        self.assertPrintsNothing(result)
 
-    def test_runs_no_acquire_and_returns_s1s_block__when_status_exits_1_or_4(self):
-        """`status` exits 1 or 4, its report showing a slot to take over: no `acquire`, S1's object (T4 "exits other than 0")"""
+    def test_runs_no_acquire_and_prints_nothing__when_status_exits_1_or_4(self):
+        """`status` exits 1 or 4, its report showing a slot to take over: no `acquire`, nothing printed (T4 "exits other than 0")"""
         for exit_code in (1, 4):
             with self.subTest(exit_code=exit_code):
                 self.given_status_shows(free_entry(), take_over_entry(self.claude_pid), exit_code=exit_code)
@@ -345,10 +331,10 @@ class StatusUnusable(CannedPool):
                 result = self.switch_start()
 
                 self.assertEqual([], self.acquire_calls()[before:])
-                self.assertS1Block(result)
+                self.assertPrintsNothing(result)
 
-    def test_runs_no_acquire_and_returns_s1s_block__when_status_outlasts_its_limit(self):
-        """limit 0.5 s by the seam, `status` answering after 3 s: no `acquire`, S1's object — a hung `robolease` must not hold the session start (T4 "outlasts 10 seconds"; "a 10-second limit behind a test seam")"""
+    def test_runs_no_acquire_and_prints_nothing__when_status_outlasts_its_limit(self):
+        """limit 0.5 s by the seam, `status` answering after 3 s: no `acquire`, nothing printed — a hung `robolease` must not hold the session start (T4 "outlasts 10 seconds"; "a 10-second limit behind a test seam")"""
         self.given_hook_status_limit(0.5)
         self.given_answer_for("status", json.dumps(status_report(free_entry(), take_over_entry(self.claude_pid))) + "\n",
                               delay=3)
@@ -356,10 +342,10 @@ class StatusUnusable(CannedPool):
         result = self.switch_start()
 
         self.assertEqual([], self.acquire_calls())
-        self.assertS1Block(result)
+        self.assertPrintsNothing(result)
 
-    def test_runs_no_acquire_and_returns_s1s_block__when_the_report_cannot_be_read(self):
-        """exit 0 with text that is not JSON, nothing, `[]`, an object with no `slots`, or `slots` not a list: no `acquire`, S1's object (T4 "a report that cannot be read")"""
+    def test_runs_no_acquire_and_prints_nothing__when_the_report_cannot_be_read(self):
+        """exit 0 with text that is not JSON, nothing, `[]`, an object with no `slots`, or `slots` not a list: no `acquire`, nothing printed (T4 "a report that cannot be read")"""
         for printed in ("not json\n", "", "[]\n", '{"schema": 1}\n', '{"schema": 1, "slots": {}}\n'):
             with self.subTest(printed=printed):
                 self.given_answer_for("status", printed)
@@ -368,7 +354,7 @@ class StatusUnusable(CannedPool):
                 result = self.switch_start()
 
                 self.assertEqual([], self.acquire_calls()[before:])
-                self.assertS1Block(result)
+                self.assertPrintsNothing(result)
 
     def test_takes_the_slot_over__when_status_answers_after_2_seconds_under_the_default_limit(self):
         """no seam, `status` answering after 2 s with a slot to take over: one `acquire --inherit` — a limit shorter than 10 s would drop a slow but good report ("a 10-second limit")"""
@@ -442,8 +428,8 @@ class EntriesOutsideTheirForms(CannedPool):
         self.given_acquire_grants()
 
     def assertTakesNothingAndPrintsNothingOf(self, field, values):
-        """For each value: the only entry with P's evidence carries it as `field`; no `acquire`, S1's
-        object, and no `INJECTED` on standard output (assumed Q3)."""
+        """For each value: the only entry with P's evidence carries it as `field`; no `acquire`, and
+        nothing on standard output, so no `INJECTED` (assumed Q3; 026's D10)."""
         for value in values:
             with self.subTest(value=value):
                 self.given_status_shows(free_entry(), take_over_entry(self.claude_pid, **{field: value}))
@@ -453,7 +439,7 @@ class EntriesOutsideTheirForms(CannedPool):
 
                 self.assertEqual([], self.acquire_calls()[before:])
                 self.assertNotIn(MARK, result.stdout)
-                self.assertS1Block(result)
+                self.assertPrintsNothing(result)
 
     def test_takes_nothing_and_prints_nothing_of_it__for_an_owner_outside_its_form(self):
         """`owner` with a space, or of 129 characters: not taken, not printed — the report holds text other sessions supplied (T8; owner form; assumed Q3)"""
@@ -520,7 +506,7 @@ class ForceAndOff(CannedPool):
                                  result.stderr)
 
 
-# MARK: - Q1 · with the guard off, a switch still takes over, and C1 is not printed
+# MARK: - Q1 · with the guard off, a switch still takes over, and prints nothing when there is nothing to take
 
 class GuardOff(CannedPool):
 
@@ -529,7 +515,7 @@ class GuardOff(CannedPool):
         self.given_acquire_grants()
 
     def test_prints_nothing_and_runs_no_acquire__when_there_is_nothing_to_take_over(self):
-        """`ROBOLEASE_GUARD=off`, nothing to take over: exit 0, nothing printed, no `acquire` — C1 would promise a first-need lease the guard will not take (K5's reason at a switch; assumed Q1)"""
+        """`ROBOLEASE_GUARD=off`, nothing to take over: exit 0, nothing printed, no `acquire` (K5's reason at a switch; assumed Q1; 026's D10 "with the guard on or off")"""
         self.given_status_shows(free_entry())
 
         result = self.switch_start(**{GUARD_VARIABLE: "off"})

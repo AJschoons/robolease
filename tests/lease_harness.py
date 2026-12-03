@@ -164,8 +164,6 @@ BASE_HELD_PHYSICAL_ONE = (" This session holds the physical device %s: aim `xcru
 # A device id's shapes as fixtures write them: a simulator's, and a physical device's UDID.
 SIMULATOR_ID_SHAPE = re.compile(r"[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}")
 PHYSICAL_ID_SHAPE = re.compile(r"[0-9A-Fa-f]{8}-[0-9A-Fa-f]{16}")
-# The most words the "no simulator yet" block may hold (C1).
-MOST_NO_SIMULATOR_YET_WORDS = 80
 
 
 def base_refusal(rule, held):
@@ -1524,33 +1522,62 @@ class HookTestCase(LeaseTestCase):
     def env_file_lines(self):
         return self.env_file.read_text(encoding="utf-8").splitlines()
 
+    # MARK: Then · session start's output (026's D10, D12)
+
+    def assertPrintsNothing(self, result):
+        """026's D10: a start that leases nothing and finds nothing held exits 0 and prints nothing
+        on standard output, no context block and no message for the person."""
+        self.assertEqual((0, ""), (result.returncode, result.stdout), result.stderr)
+
+    def assertCompactBlock(self, result, device, slot, runtime, owner, name=None):
+        """026's D12 (K1): exit 0 and one object holding `hookSpecificOutput` alone, whose block names
+        `device`, `slot <slot>` (026 U2, assumed Q1), `runtime`, `owner`, `name` when given (assumed Q2), and
+        `-destination id=<device>`; and holds none of `ROBOLEASE_DEVICE_ID`, `/clear` and `/resume`.
+        Returns the block."""
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual(["hookSpecificOutput"], sorted(self.printed_object(result)), result.stdout)
+        context = self.context_of(result)
+        named = [device, runtime, owner, "-destination id=%s" % device] + ([] if name is None else [name])
+        self.assertEqual([], [text for text in named if text not in context], context)
+        self.assertRegex(context, r"\bslot %d\b" % slot)
+        self.assertEqual([], [text for text in ("ROBOLEASE_DEVICE_ID", "/clear", "/resume") if text in context],
+                         context)
+        return context
+
     # MARK: Then · the first-need texts, by their D16 bounds
 
-    def assertNoSimulatorYetBlock(self, context):
-        """C1 (D16, K1): at most 80 words; says the session holds no simulator yet
-        (the words `no simulator`, assumed Q2); names `xcrun simctl`, `xcodebuild`, the simulator
-        tool (`simulator tool`, assumed Q2), `$ROBOLEASE_DEVICE_ID` and `robolease rules`; tells
-        the agent to write the id out (`write`, assumed Q2); names no device id and no `acquire`."""
-        self.assertLessEqual(len(context.split()), MOST_NO_SIMULATOR_YET_WORDS, context)
-        for text in ("xcrun simctl", "xcodebuild", "$ROBOLEASE_DEVICE_ID", "robolease rules"):
-            with self.subTest(names=text):
-                self.assertIn(text, context)
-        for pattern in (r"(?i)\bno simulator\b", r"(?i)\bsimulator tool\b", r"(?i)\bwrite\b"):
-            with self.subTest(says=pattern):
-                self.assertRegex(context, pattern)
-        self.assertNotIn("acquire", context.lower())
-        self.assertEqual([], SIMULATOR_ID_SHAPE.findall(context) + PHYSICAL_ID_SHAPE.findall(context), context)
-
-    def assertFirstNeedReason(self, reason, rule, device):
+    def assertFirstNeedReason(self, reason, rule, device, owner=None):
         """C2 (D16): the refusal prefix and `rule`'s sentence first; then
         `device` and `-destination id=<device>`, said to be the session's now (`now`, assumed Q2)
-        and to be written out (`write`, assumed Q2); the rules sentence last."""
+        and to be written out (`write`, assumed Q2); the rules sentence last. With `owner`, the
+        reason also names that session id, the lease's owner, as written (026's D9)."""
         self.assertTrue(reason.startswith(BASE_REFUSED + rule), reason)
         self.assertIn(device, reason)
         self.assertIn("-destination id=%s" % device, reason)
         self.assertRegex(reason, r"(?i)\bnow\b")
         self.assertRegex(reason, r"(?i)\bwrite\b")
         self.assertTrue(reason.endswith(BASE_RULES_SENTENCE.strip()), reason)
+        if owner is not None:
+            self.assertIn(owner, reason)
+
+    def assertShellVariableReason(self, reason, rule, held):
+        """026's D8, by its bound: the refusal prefix, `rule`'s sentence and `held`, the base's
+        sentence naming what the session holds, first; the rules sentence last; between them one
+        more sentence (no `. `, `! ` or `? ` inside it, assumed) that says the guard does not read
+        shell variables (`variable`, assumed) and tells the agent to write the id into the command
+        (`write`, assumed), naming no device id and no command of its own (none of `xcrun`,
+        `simctl`, `devicectl`, `xcodebuild` or a lower-case `robolease`, assumed)."""
+        prefix = BASE_REFUSED + rule + held
+        self.assertTrue(reason.startswith(prefix), reason)
+        self.assertTrue(reason.endswith(BASE_RULES_SENTENCE), reason)
+        sentence = reason[len(prefix):len(reason) - len(BASE_RULES_SENTENCE)].strip()
+        self.assertTrue(sentence, reason)
+        self.assertRegex(sentence, r"(?i)\bvariables?\b")
+        self.assertRegex(sentence, r"(?i)\bwrite\b")
+        self.assertNotRegex(sentence, r"[.!?]\s")
+        self.assertEqual([], SIMULATOR_ID_SHAPE.findall(sentence) + PHYSICAL_ID_SHAPE.findall(sentence), sentence)
+        self.assertNotRegex(sentence, r"(?i)\b(xcrun|simctl|devicectl|xcodebuild)\b")
+        self.assertNotRegex(sentence, r"\brobolease\b")
 
     def assertPoolHadNoneReason(self, reason, rule):
         """C3 (D16, K1): the refusal prefix and `rule`'s sentence

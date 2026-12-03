@@ -3,17 +3,18 @@ the Lead's decision (a)): on demand — `ROBOLEASE_AUTO` unset or any value but 
 session start whose `source` is `compact` reads `robolease status --json` once, with the switch
 start's limit. When the report shows a slot the session id holds — `owner` the payload's session id,
 `state` `leased`, kind `ios-simulator` or none, `slot` a positive integer, and device id, owner and
-runtime in their forms — it prints the granted block for the lowest such slot, runs no
-`acquire` and exports no device. Otherwise, or when the report cannot be used, it prints the "no
-simulator yet" block (C1) exactly as a plain start does. `force`, `off`, the guard turned off with
-nothing held, and plain starts do not read `status`.
+runtime in their forms — it prints the compact block for the lowest such slot (026's D12: the
+device, slot, runtime, owner and id, and `-destination id=<id>`; no `ROBOLEASE_DEVICE_ID`, `/clear` or
+`/resume`), runs no `acquire` and exports no device. Otherwise, or when the report cannot be used, it
+prints nothing, as a plain start does (026's D10). `force`, `off` and plain starts do not read
+`status`.
 
 Every hook script runs as `/usr/bin/python3 <script> session-start` under
 `tests.support.scratch_env`, set up by `tests/lease_harness.py`: the fake `xcrun` and the fake `ps`
 first on PATH, a recording `robolease` and `bin/` behind them. `status`, and `acquire` where a test
 names it, are answered by the recorder. The walk finds `claude` at pid 4101, and a held entry
-carries pid evidence for it unless a test says otherwise. The granted block is never written
-out here: it is read from a `force` start whose `acquire` prints a lease with the same fields."""
+carries pid evidence for it unless a test says otherwise. The block's words are the implementer's;
+only 026's D12 facts are asserted (`assertCompactBlock`)."""
 import json
 import unittest
 
@@ -91,30 +92,14 @@ class CompactStarts(HookTestCase):
     def given_status_shows(self, *entries, exit_code=0):
         self.given_status_answer_only(*entries, exit_code=exit_code)
 
-    def plain_start_object(self, owner=OWNER, env=None):
-        """The object a plain start (`startup`) as `owner` prints under `env`: C1's (S1)."""
-        return self.printed_object(self.start("startup", owner=owner, env=env))
-
-    def base_granted_object(self, entry, owner=OWNER, **variables):
-        """The granted object printed for `entry`'s lease: a `force` start as `owner` whose
-        `acquire` prints `lease_line_of(entry)` (`respond`). The canned `acquire`
-        answer is removed afterwards, so no later compact start can be answered by it."""
-        answer = self.recorder_control / "answer-acquire.json"
-        self.given_answer_for("acquire", lease_line_of(entry))
-        variables[AUTO_VARIABLE] = "force"
-        try:
-            return self.printed_object(self.start("startup", owner=owner, **variables))
-        finally:
-            answer.unlink()
-
-    def assertC1(self, result, owner=OWNER, env=None):
-        """Exit 0, and the printed object is the one a plain start prints under the same `env`: C1."""
-        self.assertEqual(0, result.returncode, result.stderr)
-        self.assertNoSimulatorYetBlock(self.context_of(result))
-        self.assertEqual(self.plain_start_object(owner=owner, env=env), self.printed_object(result))
+    def assertCompactBlockFor(self, result, entry, named=True):
+        """026's D12 (K1): the block for `entry`'s lease — its device id, slot, runtime and owner, and
+        its name when `named` — with no `ROBOLEASE_DEVICE_ID`, `/clear` or `/resume`."""
+        return self.assertCompactBlock(result, entry["device_id"], entry["slot"], entry["runtime"], entry["owner"],
+                                       name=entry["name"] if named else None)
 
 
-# MARK: - R1 · a compact start whose session id holds a simulator gets the granted block
+# MARK: - R1 · a compact start whose session id holds a simulator gets the compact block (026's D12)
 
 class HeldSimulator(CompactStarts):
 
@@ -135,11 +120,11 @@ class HeldSimulator(CompactStarts):
                 self.assertIn(text, context)
         self.assertRegex(context, r"\bslot 2\b")
 
-    def test_prints_the_bases_granted_object__for_the_held_lease(self):
-        """the printed object is the one a `force` start prints for an `acquire` granting that same lease — a second wording of the block would drift from it (F1.2; Contract "the base `GRANTED_CONTEXT`")"""
-        document = self.printed_object(self.compact_start())
+    def test_names_the_held_lease_and_no_device_variable_clear_or_resume__when_the_session_id_holds_slot_2(self):
+        """the block names slot 2's lease and `-destination id=<id>`, and holds none of `ROBOLEASE_DEVICE_ID`, `/clear` and `/resume` — no shell of this session may have received the id, and `/clear` keeps nothing outside the terminal CLI (F1.2; 026's D12)"""
+        result = self.compact_start()
 
-        self.assertEqual(self.base_granted_object(self.held), document)
+        self.assertCompactBlockFor(result, self.held)
 
     def test_runs_one_status_call_and_no_acquire__when_the_session_id_holds_slot_2(self):
         """the only `robolease` call is `status --json` — an `acquire` would renew or lease where the contract says only to read (F1.3; Contract "reads `status --json` once … runs no `acquire`")"""
@@ -153,12 +138,12 @@ class HeldSimulator(CompactStarts):
 
         self.assertEqual([EARLIER_ENV_LINE, OWNER_LINE], self.env_file_lines())
 
-    def test_prints_the_granted_object__for_auto_values_other_than_off_and_force(self):
-        """`ROBOLEASE_AUTO` `on`, `yes` and empty are on demand too: each prints the granted object — otherwise a set but meaningless value hides the device (F1.5; Context "unset or any value but `off`/`force`")"""
+    def test_prints_what_an_unset_auto_prints__for_auto_values_other_than_off_and_force(self):
+        """`ROBOLEASE_AUTO` `on`, `yes` and empty are on demand too: each prints the object a compact start with it unset prints — otherwise a set but meaningless value hides the device (F1.5; Context "unset or any value but `off`/`force`")"""
         printed = [(auto, self.printed_object(self.compact_start(**{AUTO_VARIABLE: auto})))
                    for auto in ("on", "yes", "")]
 
-        expected = self.base_granted_object(self.held)
+        expected = self.printed_object(self.compact_start())
         for auto, document in printed:
             with self.subTest(auto=auto):
                 self.assertEqual(expected, document)
@@ -168,16 +153,16 @@ class HeldSimulator(CompactStarts):
 
 class WhatCountsAsHeld(CompactStarts):
 
-    def assertGrantedFor(self, entry, owner=OWNER):
+    def assertBlockFor(self, entry, owner=OWNER):
         """The report shows a free slot 3 and `entry`; a compact start as `owner` prints the
-        granted object for `entry`."""
+        compact block for `entry` (026's D12)."""
         self.given_status_shows(free_entry(slot=3, n=3), entry)
 
-        document = self.printed_object(self.compact_start(owner=owner))
+        result = self.compact_start(owner=owner)
 
-        self.assertEqual(self.base_granted_object(entry, owner=owner), document)
+        self.assertCompactBlockFor(result, entry)
 
-    def test_prints_the_granted_object__for_each_boundary_of_a_held_simulator(self):
+    def test_prints_the_block_for_the_held_lease__for_each_boundary_of_a_held_simulator(self):
         """no `kind`; a 64-character device id; a 64-character runtime; a 128-character owner that is the session id; slot 1: each is held — a check tighter than the forms hides a device the session holds (F1.6; Context "`kind` `ios-simulator` (or absent)", "in their forms")"""
         pid = self.claude_pid
         cases = (
@@ -189,26 +174,25 @@ class WhatCountsAsHeld(CompactStarts):
         )
         for label, changes, owner in cases:
             with self.subTest(label):
-                self.assertGrantedFor(held_entry(pid, **changes), owner=owner)
+                self.assertBlockFor(held_entry(pid, **changes), owner=owner)
 
-    def test_prints_the_granted_object__when_the_held_lease_has_time_limit_evidence(self):
-        """slot 2 held by `session-abc` with time-limit evidence: the granted object — the session id, not the process, says whose lease it is (F1.7; assumed Q5)"""
-        self.assertGrantedFor(held_entry(self.claude_pid, evidence=time_limit(43200)))
+    def test_prints_the_block_for_the_held_lease__when_it_has_time_limit_evidence(self):
+        """slot 2 held by `session-abc` with time-limit evidence: the block for it — the session id, not the process, says whose lease it is (F1.7; assumed Q5; 026's D12)"""
+        self.assertBlockFor(held_entry(self.claude_pid, evidence=time_limit(43200)))
 
-    def test_prints_the_granted_object__when_the_held_slot_is_on_request(self):
-        """slot 2 held by `session-abc` with `"on_request": true`: the granted object — C1 would tell the agent it holds no simulator when it does (F1.9; assumed Q4)"""
-        self.assertGrantedFor(held_entry(self.claude_pid, on_request=True))
+    def test_prints_the_block_for_the_held_lease__when_the_held_slot_is_on_request(self):
+        """slot 2 held by `session-abc` with `"on_request": true`: the block for it — printing nothing would hide a simulator the session holds (F1.9; assumed Q4; 026's D12)"""
+        self.assertBlockFor(held_entry(self.claude_pid, on_request=True))
 
-    def test_prints_the_granted_object_and_not_the_name__when_the_name_is_outside_its_form(self):
-        """slot 2 held, named `INJECTED/name`: the granted object, which leaves the name out, and no `INJECTED` printed — the name is text another session's spec supplied (F1.10; Context "`device=device_words(lease)`"; assumed Q7)"""
+    def test_prints_the_block_without_the_name__when_the_name_is_outside_its_form(self):
+        """slot 2 held, named `INJECTED/name`: the block for it, which leaves the name out, and no `INJECTED` printed — the name is text another session's spec supplied (F1.10; Context "`device=device_words(lease)`"; assumed Q7; 026's D12)"""
         entry = held_entry(self.claude_pid, name=MARK + "/name")
         self.given_status_shows(free_entry(), entry)
 
         result = self.compact_start()
 
         self.assertNotIn(MARK, result.stdout)
-        self.assertIn(device_id(2), self.context_of(result))
-        self.assertEqual(self.base_granted_object(entry), self.printed_object(result))
+        self.assertCompactBlockFor(result, entry, named=False)
 
 
 # MARK: - R3 · several held slots: the lowest one that qualifies
@@ -216,17 +200,17 @@ class WhatCountsAsHeld(CompactStarts):
 class SeveralHeld(CompactStarts):
 
     def test_names_the_lowest_held_slot__when_slots_3_and_2_are_both_held(self):
-        """slots 3 and 2 both `session-abc`'s, slot 3 listed first: the granted object for slot 2, and `device_id(3)` not printed — one block must name one device, the same one each time (F1.11; Context "default: lowest slot"; assumed Q2)"""
+        """slots 3 and 2 both `session-abc`'s, slot 3 listed first: the block for slot 2, and `device_id(3)` not printed — one block must name one device, the same one each time (F1.11; Context "default: lowest slot"; assumed Q2)"""
         slot_2 = held_entry(self.claude_pid)
         self.given_status_shows(free_entry(), held_entry(self.claude_pid, slot=3, n=3), slot_2)
 
         result = self.compact_start()
 
         self.assertNotIn(device_id(3), result.stdout)
-        self.assertEqual(self.base_granted_object(slot_2), self.printed_object(result))
+        self.assertCompactBlockFor(result, slot_2)
 
     def test_names_the_simulator_not_the_phone__when_the_session_also_holds_a_phone_on_a_lower_slot(self):
-        """slot 1 an `ios-device` and slot 2 a simulator, both `session-abc`'s: the granted object for slot 2, and the phone's id not printed — the block is the simulator block (F1.12; Context "`kind` `ios-simulator` (or absent)")"""
+        """slot 1 an `ios-device` and slot 2 a simulator, both `session-abc`'s: the block for slot 2, and the phone's id not printed — the block is the simulator block (F1.12; Context "`kind` `ios-simulator` (or absent)")"""
         phone = held_entry(self.claude_pid, slot=1, kind=PHONE_KIND, name="Example Phone", device_id=PHONE_UDID)
         simulator = held_entry(self.claude_pid)
         self.given_status_shows(phone, simulator)
@@ -234,10 +218,10 @@ class SeveralHeld(CompactStarts):
         result = self.compact_start()
 
         self.assertNotIn(PHONE_UDID, result.stdout)
-        self.assertEqual(self.base_granted_object(simulator), self.printed_object(result))
+        self.assertCompactBlockFor(result, simulator)
 
     def test_names_the_good_slot_and_prints_nothing_of_the_other__when_a_lower_slot_is_outside_its_forms(self):
-        """slot 1 `session-abc`'s with device id, runtime and name carrying `INJECTED` outside their forms, slot 2 good: the granted object for slot 2, no `INJECTED` printed (F1.13; Context "in their forms"; assumed Q7)"""
+        """slot 1 `session-abc`'s with device id, runtime and name carrying `INJECTED` outside their forms, slot 2 good: the block for slot 2, no `INJECTED` printed (F1.13; Context "in their forms"; assumed Q7)"""
         bad = held_entry(self.claude_pid, slot=1, n=1, name=MARK + "/name", runtime=MARK + "/runtime",
                          device_id=MARK + " device")
         good = held_entry(self.claude_pid)
@@ -246,16 +230,16 @@ class SeveralHeld(CompactStarts):
         result = self.compact_start()
 
         self.assertNotIn(MARK, result.stdout)
-        self.assertEqual(self.base_granted_object(good), self.printed_object(result))
+        self.assertCompactBlockFor(result, good)
 
 
-# MARK: - R4 · the session id holds no simulator: C1, as a plain start
+# MARK: - R4 · the session id holds no simulator: nothing printed, as a plain start (026's D10)
 
 class NothingHeld(CompactStarts):
 
-    def assertPrintsC1(self, *entries, owner=OWNER):
+    def assertPrintsNothingFor(self, *entries, owner=OWNER):
         """The report shows a free slot 1 and `entries`; a compact start as `owner` runs no
-        `acquire`, prints C1 as a plain start does, and prints no `INJECTED`."""
+        `acquire` and prints nothing, as a plain start does (026's D10)."""
         self.given_status_shows(free_entry(), *entries)
         before = len(self.acquire_calls())
 
@@ -263,41 +247,41 @@ class NothingHeld(CompactStarts):
 
         self.assertEqual([], self.acquire_calls()[before:])
         self.assertNotIn(MARK, result.stdout)
-        self.assertC1(result, owner=owner)
+        self.assertPrintsNothing(result)
 
-    def test_prints_c1_and_runs_no_acquire__when_slot_2_is_another_owners_lease_on_this_process(self):
-        """slot 2 leased to `session-def`, its pid evidence naming this session's process: C1 — another id's device is not this session's (F1.14; Contract "Wrong if … a session id other than the lease's owner … prints C1"; Context "`owner` equal to the payload's `session_id`")"""
-        self.assertPrintsC1(held_entry(self.claude_pid, owner=OTHER_OWNER))
+    def test_prints_nothing_and_runs_no_acquire__when_slot_2_is_another_owners_lease_on_this_process(self):
+        """slot 2 leased to `session-def`, its pid evidence naming this session's process: nothing printed — another id's device is not this session's (F1.14; Context "`owner` equal to the payload's `session_id`"; 026's D10)"""
+        self.assertPrintsNothingFor(held_entry(self.claude_pid, owner=OTHER_OWNER))
 
-    def test_prints_c1__when_the_owner_differs_from_the_session_id_only_in_letter_case(self):
-        """slot 2 leased to `SESSION-ABC`, the session id `session-abc`: C1 — owners are compared exactly (F1.15; Context "`owner` equal to the payload's `session_id`")"""
-        self.assertPrintsC1(held_entry(self.claude_pid, owner=OWNER.upper()))
+    def test_prints_nothing__when_the_owner_differs_from_the_session_id_only_in_letter_case(self):
+        """slot 2 leased to `SESSION-ABC`, the session id `session-abc`: nothing printed — owners are compared exactly (F1.15; Context "`owner` equal to the payload's `session_id`"; 026's D10)"""
+        self.assertPrintsNothingFor(held_entry(self.claude_pid, owner=OWNER.upper()))
 
-    def test_prints_c1__when_the_session_ids_slot_is_releasing_or_starting(self):
-        """slot 2 `session-abc`'s but `releasing` or `starting`: C1 — the device is going back or not ready (F1.16; Context "`state` `leased`")"""
+    def test_prints_nothing__when_the_session_ids_slot_is_releasing_or_starting(self):
+        """slot 2 `session-abc`'s but `releasing` or `starting`: nothing printed — the device is going back or not ready (F1.16; Context "`state` `leased`"; 026's D10)"""
         for state in ("releasing", "starting"):
             with self.subTest(state=state):
-                self.assertPrintsC1(held_entry(self.claude_pid, state=state))
+                self.assertPrintsNothingFor(held_entry(self.claude_pid, state=state))
 
-    def test_prints_c1__when_the_session_id_holds_only_a_phone(self):
-        """`session-abc` holds only an `ios-device`, its other fields in form: C1, the phone's id not printed (F1.17; Context "`kind` `ios-simulator` (or absent)")"""
+    def test_prints_nothing__when_the_session_id_holds_only_a_phone(self):
+        """`session-abc` holds only an `ios-device`, its other fields in form: nothing printed, the phone's id included (F1.17; Context "`kind` `ios-simulator` (or absent)"; 026's D10)"""
         self.given_status_shows(free_entry(), held_entry(self.claude_pid, slot=5, kind=PHONE_KIND,
                                                          name="Example Phone", device_id=PHONE_UDID))
 
         result = self.compact_start()
 
         self.assertNotIn(PHONE_UDID, result.stdout)
-        self.assertC1(result)
+        self.assertPrintsNothing(result)
 
-    def test_prints_c1__when_the_session_id_holds_only_an_android_emulator(self):
-        """`session-abc` holds only an `android-emulator`, its other fields in form: C1 (F1.18; Context "`kind` `ios-simulator` (or absent)")"""
-        self.assertPrintsC1(held_entry(self.claude_pid, slot=11, kind=ANDROID_KIND, name="Example_AVD_1",
-                                       device_id=SERIAL))
+    def test_prints_nothing__when_the_session_id_holds_only_an_android_emulator(self):
+        """`session-abc` holds only an `android-emulator`, its other fields in form: nothing printed (F1.18; Context "`kind` `ios-simulator` (or absent)"; 026's D10)"""
+        self.assertPrintsNothingFor(held_entry(self.claude_pid, slot=11, kind=ANDROID_KIND, name="Example_AVD_1",
+                                               device_id=SERIAL))
 
-    def test_prints_c1__when_every_slot_is_free(self):
-        """slots 1 and 2 free: C1 (F1.19; Contract "Otherwise it prints C1"). Declared guard: no single
+    def test_prints_nothing__when_every_slot_is_free(self):
+        """slots 1 and 2 free: nothing printed (F1.19; 026's D10 "finds nothing held prints nothing"). Declared guard: no single
         edit reddens it; it guards against a free slot being named as the session's device"""
-        self.assertPrintsC1(free_entry(slot=2, n=2))
+        self.assertPrintsNothingFor(free_entry(slot=2, n=2))
 
     def test_runs_one_status_call_and_no_acquire__when_nothing_is_held(self):
         """slot 2 another owner's: the only `robolease` call is `status --json` (F1.19a; Contract "reads `status --json` once … runs no `acquire`")"""
@@ -312,9 +296,9 @@ class NothingHeld(CompactStarts):
 
 class EntriesOutsideTheirForms(CompactStarts):
 
-    def assertC1AndNothingOf(self, field, values):
-        """For each value: slot 2, `session-abc`'s, carries it as `field`; a compact start prints C1
-        and no `INJECTED` (assumed Q7)."""
+    def assertPrintsNothingOf(self, field, values):
+        """For each value: slot 2, `session-abc`'s, carries it as `field`; a compact start prints
+        nothing (026's D10), so no `INJECTED` (assumed Q7)."""
         for value in values:
             with self.subTest(value=value):
                 self.given_status_shows(free_entry(), held_entry(self.claude_pid, **{field: value}))
@@ -322,49 +306,49 @@ class EntriesOutsideTheirForms(CompactStarts):
                 result = self.compact_start()
 
                 self.assertNotIn(MARK, result.stdout)
-                self.assertC1(result)
+                self.assertPrintsNothing(result)
 
-    def test_prints_c1_and_nothing_of_it__for_a_device_id_outside_its_form(self):
-        """`device_id` with a space, of 65 characters, or null: C1, nothing of it printed — the block would aim tools at text another process wrote (F1.20; Context "`device_id` … in their forms"; assumed Q7)"""
-        self.assertC1AndNothingOf("device_id", (MARK + " device", MARK + "0" * 57, None))
+    def test_prints_nothing__for_a_device_id_outside_its_form(self):
+        """`device_id` with a space, of 65 characters, or null: nothing printed — the block would aim tools at text another process wrote (F1.20; Context "`device_id` … in their forms"; assumed Q7; 026's D10)"""
+        self.assertPrintsNothingOf("device_id", (MARK + " device", MARK + "0" * 57, None))
 
-    def test_prints_c1_and_nothing_of_it__for_a_runtime_outside_its_form(self):
-        """`runtime` with a `/`, of 65 characters, or null: C1, nothing of it printed (F1.20; Context "the runtime check `usable_lease` uses"; assumed Q7)"""
-        self.assertC1AndNothingOf("runtime", (MARK + "/runtime", MARK + "r" * 57, None))
+    def test_prints_nothing__for_a_runtime_outside_its_form(self):
+        """`runtime` with a `/`, of 65 characters, or null: nothing printed (F1.20; Context "the runtime check `usable_lease` uses"; assumed Q7; 026's D10)"""
+        self.assertPrintsNothingOf("runtime", (MARK + "/runtime", MARK + "r" * 57, None))
 
-    def test_prints_c1__when_the_matching_owner_is_outside_the_owner_form(self):
-        """session id `session abc` and slot 2 leased to `session abc`: C1 — an owner outside its form is never printed as one (F1.21; Context "`owner` … in their forms")"""
+    def test_prints_nothing__when_the_matching_owner_is_outside_the_owner_form(self):
+        """session id `session abc` and slot 2 leased to `session abc`: nothing printed — an owner outside its form is never printed as one (F1.21; Context "`owner` … in their forms"; 026's D10)"""
         owner = "session abc"
         self.given_status_shows(free_entry(), held_entry(self.claude_pid, owner=owner))
 
         result = self.compact_start(owner=owner)
 
-        self.assertC1(result, owner=owner)
+        self.assertPrintsNothing(result)
 
-    def test_prints_c1__when_the_slot_is_not_a_positive_integer(self):
-        """`slot` `"2"`, 0, true or null on `session-abc`'s entry: C1 — the block names the slot as a number (F1.22; assumed Q6)"""
+    def test_prints_nothing__when_the_slot_is_not_a_positive_integer(self):
+        """`slot` `"2"`, 0, true or null on `session-abc`'s entry: nothing printed — the block names the slot as a number (F1.22; assumed Q6; 026's D10)"""
         for slot in ("2", 0, True, None):
             with self.subTest(slot=slot):
                 self.given_status_shows(free_entry(), dict(held_entry(self.claude_pid), slot=slot))
 
-                self.assertC1(self.compact_start())
+                self.assertPrintsNothing(self.compact_start())
 
-    def test_prints_c1__when_the_slot_entries_are_not_objects(self):
-        """`slots` holding `"INJECTED"` and `["INJECTED"]`: C1, nothing of them printed (F1.23; Context "a non-dict/non-list shape counts as 'nothing found'")"""
+    def test_prints_nothing__when_the_slot_entries_are_not_objects(self):
+        """`slots` holding `"INJECTED"` and `["INJECTED"]`: nothing printed (F1.23; Context "a non-dict/non-list shape counts as 'nothing found'"; 026's D10)"""
         self.given_answer_for("status", json.dumps({"schema": 1, "slots": [MARK, [MARK]]}) + "\n")
 
         result = self.compact_start()
 
         self.assertNotIn(MARK, result.stdout)
-        self.assertC1(result)
+        self.assertPrintsNothing(result)
 
 
-# MARK: - R5 · a `status` that cannot be used: C1, no `acquire`
+# MARK: - R5 · a `status` that cannot be used: nothing printed, no `acquire` (026's D10)
 
 class StatusUnusable(CompactStarts):
 
-    def test_prints_c1_and_runs_no_acquire__when_status_exits_1_or_4(self):
-        """`status` exits 1 or 4, its report showing slot 2 held by `session-abc`: C1, no `acquire` — a failed read is not a lease (F1.24; Context "non-zero exit … → C1")"""
+    def test_prints_nothing_and_runs_no_acquire__when_status_exits_1_or_4(self):
+        """`status` exits 1 or 4, its report showing slot 2 held by `session-abc`: nothing printed, no `acquire` — a failed read is not a lease (F1.24; 026's D10)"""
         for exit_code in (1, 4):
             with self.subTest(exit_code=exit_code):
                 self.given_status_shows(free_entry(), held_entry(self.claude_pid), exit_code=exit_code)
@@ -373,10 +357,10 @@ class StatusUnusable(CompactStarts):
                 result = self.compact_start()
 
                 self.assertEqual([], self.acquire_calls()[before:])
-                self.assertC1(result)
+                self.assertPrintsNothing(result)
 
-    def test_prints_c1_and_runs_no_acquire__when_the_report_cannot_be_read(self):
-        """exit 0 with text that is not JSON, nothing, `[]`, an object with no `slots`, or `slots` not a list: C1, no `acquire` (F1.25; Context "unparseable JSON, or a non-dict/non-list shape")"""
+    def test_prints_nothing_and_runs_no_acquire__when_the_report_cannot_be_read(self):
+        """exit 0 with text that is not JSON, nothing, `[]`, an object with no `slots`, or `slots` not a list: nothing printed, no `acquire` (F1.25; Context "unparseable JSON, or a non-dict/non-list shape"; 026's D10)"""
         for printed in ("not json\n", "", "[]\n", '{"schema": 1}\n', '{"schema": 1, "slots": {}}\n'):
             with self.subTest(printed=printed):
                 self.given_answer_for("status", printed)
@@ -385,10 +369,10 @@ class StatusUnusable(CompactStarts):
                 result = self.compact_start()
 
                 self.assertEqual([], self.acquire_calls()[before:])
-                self.assertC1(result)
+                self.assertPrintsNothing(result)
 
-    def test_prints_c1_and_runs_no_acquire__when_status_outlasts_its_limit(self):
-        """limit 0.5 s by the seam, `status` answering slot 2 held after 3 s: C1, no `acquire` — a hung `robolease` must not hold the session start (F1.26; Contract "with a 10 s limit, as the switch start does"; Context "`_ROBOLEASE_HOOK_STATUS_TIMEOUT`")"""
+    def test_prints_nothing_and_runs_no_acquire__when_status_outlasts_its_limit(self):
+        """limit 0.5 s by the seam, `status` answering slot 2 held after 3 s: nothing printed, no `acquire` — a hung `robolease` must not hold the session start (F1.26; Contract "with a 10 s limit, as the switch start does"; Context "`_ROBOLEASE_HOOK_STATUS_TIMEOUT`")"""
         self.given_hook_status_limit(0.5)
         self.given_answer_for("status", json.dumps(status_report(free_entry(), held_entry(self.claude_pid))) + "\n",
                               delay=3)
@@ -396,41 +380,42 @@ class StatusUnusable(CompactStarts):
         result = self.compact_start()
 
         self.assertEqual([], self.acquire_calls())
-        self.assertC1(result)
+        self.assertPrintsNothing(result)
 
-    def test_prints_c1__when_robolease_is_not_on_path(self):
-        """no `robolease` on PATH: the plain start's C1 object, not a "not found" message (F1.26a; Context "an `OSError` … counts as 'nothing found'")"""
+    def test_prints_nothing__when_robolease_is_not_on_path(self):
+        """no `robolease` on PATH: nothing printed, as a plain start, not a "not found" message (F1.26a; Context "an `OSError` … counts as 'nothing found'"; 026's D10)"""
         env = self.hook_env_without_robolease(**{AUTO_VARIABLE: None, RUNTIME_VARIABLE: None, GUARD_VARIABLE: None})
 
         result = self.compact_start(env=env)
 
-        self.assertC1(result, env=env)
+        self.assertPrintsNothing(result)
 
-    def test_prints_the_granted_object__when_status_answers_after_2_seconds_under_the_default_limit(self):
-        """no seam, `status` answering slot 2 held after 2 s: the granted object — a limit shorter than 10 s drops a slow but good report (F1.26b; Contract "a 10 s limit")"""
+    def test_prints_the_block_for_the_held_lease__when_status_answers_after_2_seconds_under_the_default_limit(self):
+        """no seam, `status` answering slot 2 held after 2 s: the block for it — a limit shorter than 10 s drops a slow but good report (F1.26b; Contract "a 10 s limit"; 026's D12)"""
         held = held_entry(self.claude_pid)
         self.given_answer_for("status", json.dumps(status_report(free_entry(), held)) + "\n", delay=2)
 
-        document = self.printed_object(self.compact_start())
+        result = self.compact_start()
 
-        self.assertEqual(self.base_granted_object(held), document)
+        self.assertCompactBlockFor(result, held)
 
 
 # MARK: - R6 · on demand with the guard off
 
 class GuardOff(CompactStarts):
 
-    def test_prints_the_granted_object__when_the_session_id_holds_a_simulator(self):
-        """`ROBOLEASE_GUARD=off`, slot 2 held by `session-abc`: the granted object — the block promises nothing of the guard, and is true (F1.27; assumed Q1)"""
+    def test_prints_what_it_prints_with_the_guard_on__when_the_session_id_holds_a_simulator(self):
+        """`ROBOLEASE_GUARD=off`, slot 2 held by `session-abc`: the block for it, the object printed with the guard on — the start hook does not read `ROBOLEASE_GUARD` (F1.27; 026's D10, D12, K1 "with the guard on and off")"""
         held = held_entry(self.claude_pid)
         self.given_status_shows(free_entry(), held)
 
-        document = self.printed_object(self.compact_start(**{GUARD_VARIABLE: "off"}))
+        result = self.compact_start(**{GUARD_VARIABLE: "off"})
 
-        self.assertEqual(self.base_granted_object(held, **{GUARD_VARIABLE: "off"}), document)
+        self.assertCompactBlockFor(result, held)
+        self.assertEqual(self.printed_object(self.compact_start()), self.printed_object(result))
 
     def test_prints_nothing_and_runs_no_acquire__when_nothing_is_held(self):
-        """`ROBOLEASE_GUARD=off`, every slot free: exit 0, nothing printed, no `acquire` — C1 would promise a first-need lease the guard will not take (F1.27a; Context "C1 suppressed"; K5)"""
+        """`ROBOLEASE_GUARD=off`, every slot free: exit 0, nothing printed, no `acquire` (F1.27a; 026's D10 "with the guard on or off")"""
         self.given_status_shows(free_entry(), free_entry(slot=2, n=2))
 
         result = self.compact_start(**{GUARD_VARIABLE: "off"})
@@ -469,8 +454,8 @@ class ForceOffAndPlainStarts(CompactStarts):
                                  (result.returncode, result.stdout, self.robolease_calls(), self.env_file_lines()),
                                  result.stderr)
 
-    def test_reads_no_status_and_prints_c1__for_a_startup_fork_or_sourceless_start(self):
-        """`startup`, `fork` and no `source`, slot 2 held by `session-abc`: no `robolease` call, C1 — a `status` read at every plain start costs time for nothing (F1.30; Context "Not changed by this fix: plain `startup` starts (C1, no status read)"; S1)"""
+    def test_reads_no_status_and_prints_nothing__for_a_startup_fork_or_sourceless_start(self):
+        """`startup`, `fork` and no `source`, slot 2 held by `session-abc`: no `robolease` call, nothing printed — a `status` read at every plain start costs time for nothing (F1.30; S1; 026's D10)"""
         for source in ("startup", "fork", ABSENT):
             with self.subTest(source=source):
                 before = len(self.robolease_calls())
@@ -478,7 +463,7 @@ class ForceOffAndPlainStarts(CompactStarts):
                 result = self.start(source)
 
                 self.assertEqual([], self.robolease_calls()[before:])
-                self.assertNoSimulatorYetBlock(self.context_of(result))
+                self.assertPrintsNothing(result)
 
 
 if __name__ == "__main__":

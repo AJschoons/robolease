@@ -43,6 +43,8 @@ Every `robolease-022-guard-heredoc` row of §5 verified on 2026-11-30 on a branc
 70cb7cf.
 Every `robolease-025-on-demand-lease` row of §5 verified on 2026-12-01 on a branch based at
 eb8863a.
+Every `robolease-026-guard-quoted-text` row of §5 verified on 2026-12-02 on a branch based at
+27c94d0.
 
 ## 1 · Identity
 
@@ -261,6 +263,11 @@ adds its row:
 | Session end in any folder | `/usr/bin/python3 -m unittest tests.test_session_end_any_folder` | `robolease-025-on-demand-lease` |
 | A switch start takes a held simulator over, or leases nothing | `/usr/bin/python3 -m unittest tests.test_session_switch_take_over` | `robolease-025-on-demand-lease` |
 | `/clear` across a first-need lease and across nothing held | `/usr/bin/python3 -m unittest tests.test_session_switch_round_trip` | `robolease-025-on-demand-lease` |
+| Session start after compaction | `/usr/bin/python3 -m unittest tests.test_session_compact_start` | `robolease-025-on-demand-lease` |
+| The guard: a quoted `grep` pattern is text, and every other command is decided as at the base | `/usr/bin/python3 -m unittest tests.test_guard_quoted_text` | `robolease-026-guard-quoted-text` |
+| The guard: a device named by a shell variable, and the first-need refusal's owner | `/usr/bin/python3 -m unittest tests.test_guard_refusal_words` | `robolease-026-guard-quoted-text` |
+| Session start: a start that leases nothing prints nothing, and the blocks name no `/clear` | `/usr/bin/python3 -m unittest tests.test_session_start_silent` | `robolease-026-guard-quoted-text` |
+| A walk file that cannot be loaded | `/usr/bin/python3 -m unittest tests.test_walk_file_unloadable` | `robolease-026-guard-quoted-text` |
 | Personal-details check, whole tree | `/usr/bin/python3 tools/check_personal_details.py`; the runner also runs it with `--commits main..HEAD` | `robolease-000-bootstrap` |
 
 - **Verdict lines**: `Ran N tests in …` then `OK`, or `FAILED (failures=F, errors=E)`; exit code
