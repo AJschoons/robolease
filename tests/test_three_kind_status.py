@@ -10,7 +10,6 @@ and the real clock."""
 import re
 import unittest
 
-from tests.fake_android import LIST_AVDS
 from tests.lease_harness import device_id, lines_naming, slot_entry
 from tests.three_kind_pool import (
     A, ALL_SLOTS, AVD_1, AVD_2, AVD_4, LETTERED, ThreeKindTestCase, entry_named, phone_lease, simulator_lease_on,
@@ -153,7 +152,7 @@ class AvdListingFails(OneListingFails):
 
     def setUp(self):
         super().setUp()
-        self.android.set_exit(LIST_AVDS, 1)
+        self.given_unreadable_avd_home()
 
     def test_keeps_all_three_leases__for_status_json(self):
         """a failed AVD listing reaps nothing, of any kind (D13; 010's D6 "no Android lease is reaped as `vanished`"; row 41)"""

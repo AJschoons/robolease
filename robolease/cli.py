@@ -45,6 +45,8 @@ Using an Android emulator
   ANDROID_ADB_SERVER_PORT for the first one. Reach the device only through them:
   adb -P <adb_server_port> -s <serial>. Never run adb kill-server or adb shell reboot -p, and
   never use another serial: other agents use emulators on this machine.
+  A pool row may name the system image its AVD is made from, as system_image: robolease-admin
+  converge --apply creates a missing AVD from that image, and never deletes or edits an existing AVD.
 
 Leasing a slot by its number
   robolease acquire --slot <N> --owner <owner> leases slot N alone, of any kind: a simulator, a
@@ -118,7 +120,6 @@ START_LIMIT_SEAM = "_ROBOLEASE_START_TIMEOUT"
 STOP_LIMIT_SEAM = "_ROBOLEASE_STOP_TIMEOUT"
 STOP_EXIT_WAIT_SEAM = "_ROBOLEASE_STOP_EXIT_WAIT"
 ADB_LIMIT_SEAM = "_ROBOLEASE_ADB_TIMEOUT"
-AVD_LIST_TIMEOUT_SEAM = "_ROBOLEASE_AVD_LIST_TIMEOUT"
 START_ABANDONED_AGE_SEAM = "_ROBOLEASE_START_ABANDONED_AGE"
 CONVERGE_COMMAND = "robolease-admin converge"
 VERBS = tuple(verb for verb, _ in VERB_WORDS)
@@ -353,13 +354,16 @@ def fetched(cache, reuses_fresh_cache):
                           seconds_from(RETRY_WAIT_SEAM, listing.RETRY_WAIT_SECONDS))
 
 
+NO_LISTING = listing.Listing(listing.NONE, None, False)
+
+
 def devices_of(listed, rows):
-    """The simulators `listed` shows, and, when `rows` has an emulator row, the AVDs a fetch lists:
-    either kind with no listing has no devices."""
+    """The simulators `listed` shows, and, when `rows` has an emulator row, the AVDs the AVD home
+    lists: either kind with no listing has no devices."""
     simulators = [] if listed.document is None else ios_simulator.devices_in(listed.document)
     if not any(row.kind == android_emulator.KIND for row in rows):
         return simulators
-    avds = android_emulator.list_avds(seconds_from(AVD_LIST_TIMEOUT_SEAM, android_emulator.LIST_TIMEOUT_SECONDS))
+    avds = android_emulator.list_avds()
     return simulators + ([] if avds is None else avds)
 
 
@@ -414,10 +418,11 @@ def acquire(options):
         return outcome.status
     lease = outcome.lease
     if lease["state"] == broker.STARTING:
-        lease = emulators.start(lease, state_dir(), now, signals, emulator_limits())
-    if lease is None:
-        sys.stderr.write(not_started_message(outcome.lease))
-        return exits.DEVICE_NOT_STARTED
+        started = emulators.start(lease, state_dir(), now, signals, emulator_limits())
+        if started.lease is None:
+            sys.stderr.write(not_started_message(outcome.lease, started.is_launched))
+            return exits.DEVICE_NOT_STARTED
+        lease = started.lease
     print(json.dumps(lease))
     return exits.OK
 
@@ -457,7 +462,10 @@ def row_of(pool_spec, slot_number):
     return next((row for row in pool_spec.rows if row.slot == slot_number), None)
 
 
-def not_started_message(lease):
+def not_started_message(lease, is_launched):
+    """Names the slot's log only when this start launched the emulator, which wrote it."""
+    if not is_launched:
+        return "Slot %d's emulator, AVD %s, did not start: it was not launched.\n" % (lease["slot"], lease["name"])
     return ("Slot %d's emulator, AVD %s, did not start; its output is in %s.\n"
             % (lease["slot"], lease["name"], emulators.log_path(state_dir(), lease["slot"])))
 
@@ -903,11 +911,11 @@ def start_in_turn(granted, signals):
             continue
         waiting = [later for later in granted[index + 1:] if later["state"] == broker.STARTING]
         emulators.stamp_waiting(state_dir(), waiting, signals, now)
-        held_lease = emulators.start(lease, state_dir(), now, signals, emulator_limits())
-        if held_lease is None:
-            sys.stderr.write(not_started_message(lease))
+        started = emulators.start(lease, state_dir(), now, signals, emulator_limits())
+        if started.lease is None:
+            sys.stderr.write(not_started_message(lease, started.is_launched))
             return False
-        granted[index] = held_lease
+        granted[index] = started.lease
     if any(emulators.is_emulator(lease) for lease in granted):
         # The last start let signals go; the command is not running yet, so one now ends the run.
         signals.is_giving_back = False
@@ -1010,7 +1018,8 @@ def status(options):
         else:
             print("No pool spec at %s." % path)
         return exits.NO_POOL
-    listed = listing_of(options, False)
+    is_without_simulators = is_emulators_only(pool_spec.rows)
+    listed = NO_LISTING if is_without_simulators else listing_of(options, False)
     has_hardware = bool(hardware_rows(pool_spec))
     hardware = None
     if has_hardware:
@@ -1028,13 +1037,19 @@ def status(options):
     is_known = broker.pool_is_known([slot for slot in slots if not broker.is_hardware(slot.row)])
     report = broker.report(slots_now, leases, listed.source if is_known else listing.NONE, reaped, waiters,
                            liveness.is_gone, ios_simulator.KIND)
-    print(json.dumps(report) if options.json else status_text(report))
+    print(json.dumps(report) if options.json else status_text(report, is_without_simulators and is_known))
     return exits.OK if is_known or has_hardware else exits.NO_POOL
 
 
-def status_text(report):
+def is_emulators_only(rows):
+    """Whether `rows` has an emulator row and no simulator row: no simulator listing is wanted."""
+    kinds = {row.kind for row in rows}
+    return android_emulator.KIND in kinds and ios_simulator.KIND not in kinds
+
+
+def status_text(report, shows_emulators):
     has_hardware = any(entry["kind"] == ios_device.KIND for entry in report["slots"])
-    if report["source"] == listing.NONE and not has_hardware:
+    if report["source"] == listing.NONE and not has_hardware and not shows_emulators:
         return "No pool device found in the listing (listing source: %s)." % listing.NONE
     lines = [status_line(entry) for entry in report["slots"]]
     lines.extend("  reaped slot %d (%s): %s" % (entry["slot"], entry["owner"], entry["reason"])

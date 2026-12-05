@@ -1,13 +1,14 @@
 """`robolease-admin converge`: the steps that would make the listed simulators match the spec, and
 carrying them out. It deletes only an off-spec device, the one available device that carries a
 row's name and matches no row, and only when no lease names it, it is not booted, and its row can
-be created again."""
+be created again. For an emulator row it creates the AVD the row's `system_image` declares, and
+never changes or removes an AVD that exists."""
 import collections
 import os
 import stat
 
 from robolease import broker
-from robolease.drivers import ios_simulator
+from robolease.drivers import android_emulator, ios_simulator
 
 # What a row's create would be called with.
 Target = collections.namedtuple("Target", "type_id runtime_id")
@@ -28,18 +29,30 @@ SizeUnknown = collections.namedtuple("SizeUnknown", "row device_id")
 # device at all is listed on it.
 Retired = collections.namedtuple("Retired", "runtime device_ids is_empty")
 
+# An emulator row's steps. `ini` and `folder` are the AVD's two paths; `path` is the one of them
+# that exists alone.
+AvdCreate = collections.namedtuple("AvdCreate", "row")
+AvdSkipped = collections.namedtuple("AvdSkipped", "row reason")
+AvdNoImage = collections.namedtuple("AvdNoImage", "row")
+AvdOtherImage = collections.namedtuple("AvdOtherImage", "row ini folder")
+AvdInTheWay = collections.namedtuple("AvdInTheWay", "row path")
+
 BYTES_PER_GB = 10 ** 9
 RETIRABLE_PREFIX = "iOS "
 
 NO_DEVICE_TYPE = "no-device-type"
 NO_RUNTIME = "no-runtime"
 NO_RUNTIME_ID = "no-runtime-id"
+NO_IMAGE = "no-image"
+NO_CPU = "no-cpu"
 HELD = "held"
 BOOTED = "booted"
 ROW_CANNOT_BE_MADE = "row-cannot-be-made"
 
+# Steps `--check` does not count as a difference from the spec.
+NOT_DRIFT = (Skipped, AvdSkipped, AvdNoImage, AvdOtherImage)
 # Steps after which the pool is not converged.
-UNSETTLED = (DeviceWaits, RowWaits, SharedName, AmbiguousRuntime, RuntimeIdMisnamed)
+UNSETTLED = (DeviceWaits, RowWaits, SharedName, AmbiguousRuntime, RuntimeIdMisnamed, AvdInTheWay)
 
 
 def plan(rows, document, holders):
@@ -178,3 +191,43 @@ def carry_out(steps, timeout):
                                                       step.target.runtime_id, timeout)
             done.append((step, is_created, new_id))
     return done
+
+
+def avd_plan(rows):
+    """One step or none for every emulator row, in slot order, from the AVD home and the SDK. A row's
+    AVD exists only as the lease sees it: listed by its exact name, beside its exact `.avd` folder."""
+    listed = {avd.name for avd in android_emulator.list_avds() or []}
+    entries = android_emulator.home_entries()
+    steps = []
+    for row in rows:
+        is_whole = row.name in listed and row.name + android_emulator.AVD_SUFFIX in entries
+        step = avd_step(row, is_whole)
+        if step is not None:
+            steps.append(step)
+    return steps
+
+
+def avd_step(row, is_whole):
+    """`is_whole` when the row's AVD is listed and its folder is there. Any other path at either
+    name, a folder at the `.ini`'s or a name of another letter case included, is in the way."""
+    ini, folder = android_emulator.ini_path(row.name), android_emulator.folder_path(row.name)
+    if is_whole:
+        if row.system_image is None or android_emulator.image_of(row.name) == android_emulator.image_value(
+                row.system_image):
+            return None
+        return AvdOtherImage(row, ini, folder)
+    if os.path.lexists(ini) or os.path.lexists(folder):
+        return AvdInTheWay(row, ini if os.path.lexists(ini) else folder)
+    if row.system_image is None:
+        return AvdNoImage(row)
+    if not os.path.isdir(android_emulator.image_folder(row.system_image)):
+        return AvdSkipped(row, NO_IMAGE)
+    if android_emulator.cpu_of(row.system_image) is None:
+        return AvdSkipped(row, NO_CPU)
+    return AvdCreate(row)
+
+
+def create_avds(steps):
+    """Creates each planned AVD in turn. Returns (step, the reason it failed or None) for each."""
+    return [(step, android_emulator.create(step.row.name, step.row.system_image))
+            for step in steps if isinstance(step, AvdCreate)]

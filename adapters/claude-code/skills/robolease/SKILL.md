@@ -1,6 +1,6 @@
 ---
 name: robolease
-description: Which iOS simulator this session may use, and what to do when it has none. Use before aiming any tool at an iOS simulator: boot, build, test.
+description: Which iOS simulator or Android emulator this session may use, and what to do when it has none. Use before aiming any tool at an iOS simulator or an Android emulator: boot, build, test, adb.
 ---
 
 # RoboLease
@@ -64,12 +64,35 @@ why it is unavailable (not connected, not paired, developer mode off): tell the 
 package dependency; `acquire` then exits 4 and reports the device service unreachable. Tell the
 person rather than retrying.
 
+## Android emulators
+
+A session never gets an emulator unless it asks for one:
+`robolease acquire --kind android-emulator --owner "$ROBOLEASE_OWNER"` leases a free one and starts
+it, and prints its `serial` and `adb_server_port`. A sandboxed shell cannot start an emulator: when
+`acquire` exits 6 there, ask the person to run it outside the sandbox, and do not retry it inside.
+
+Write every `adb` command as `adb -P <adb_server_port> -s <serial> <subcommand> …`, with both
+values written out: the guard reads no `ANDROID_SERIAL` or `ANDROID_ADB_SERVER_PORT`. Run the
+Android command itself as the command, or behind `env`, `time` or `sudo` given no option. A command
+run by `bash`, `sh`, `zsh`, `eval` or `xargs`, or behind a wrapper given an option, such as `sudo -u`
+or `env -S`, is refused when its own words name `adb`, `emulator` or `avdmanager`. A line holding
+`$(…)`, a backquote, `$'`, `$"`, or a here-document other than one `cat` or `tee` only writes, is
+refused whole when any word in it names one of those tools: run the Android command in a shell call
+without them. Never run
+`adb kill-server`, `start-server`, `reconnect`, `connect`, `disconnect`, `pair`, `emu kill`,
+`reboot` or `shell reboot`, a bare `adb devices`, or `emulator` with anything but `-list-avds`,
+`-version` or `-help`: the lease starts and stops the emulator.
+`robolease release --owner "$ROBOLEASE_OWNER"` gives it back and stops it.
+
 ## What is refused
 
 A command aimed at a device this session does not hold is refused before it runs: `simctl` naming
 no simulator you hold, or naming `booted`, `all` or another device; `simctl` `create`, `erase` and
 `delete`; `xcrun devicectl device` other than `info` naming no physical device you hold as `--device <id>`;
 every `devicectl` subcommand but `list`, `help` and `device`, `manage` and `diagnose` included; `xcodebuild` aimed at a device you do not hold, or `test` with
-no `-destination`; `killall Simulator`; `robolease-admin`. The refusal names the devices you hold, the simulator it
+no `-destination`; `killall Simulator`; `robolease-admin`; and, where the pool has an emulator
+slot, `adb` other than its four reads (`version`, `help`, `--version`, `--help`) unless written in
+the form above for an emulator you hold, `emulator` other than its three
+reads, and `avdmanager` `create`, `delete` and `move`. The refusal names the devices you hold, the simulator it
 has just leased you, or the `acquire` line when you hold none: use that. When a refusal is wrong,
 tell the person.

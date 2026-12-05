@@ -11,13 +11,14 @@ KINDS = (ios_simulator.KIND, ios_device.KIND, android_emulator.KIND)
 TEXT_FIELDS = ("name", "model", "runtime")
 SIMULATOR_ONLY_FIELDS = ("model", "runtime", "runtime_id")
 PORT_FIELDS = ("console_port", "adb_server_port")
+EMULATOR_ONLY_FIELDS = PORT_FIELDS + ("system_image",)
 
 # `runtime_id` is None for a row matched by its runtime's name alone. A simulator row has None for
-# `udid` and the two ports; a device row has `udid` and None for `model`, `runtime`, `runtime_id` and
-# the ports; an emulator row has the two ports and None for the rest. `on_request` is True for a slot
-# only `--slot N` leases, and always False on a device row.
+# `udid`, the two ports and `system_image`; a device row has `udid` and None for `model`, `runtime`,
+# `runtime_id`, the ports and `system_image`; an emulator row has the two ports, `system_image` when it names one, and None for the rest.
+# `on_request` is True for a slot only `--slot N` leases, and always False on a device row.
 Row = collections.namedtuple("Row", "slot kind name model runtime runtime_id udid on_request console_port "
-                                    "adb_server_port")
+                                    "adb_server_port system_image")
 # `bloat_gb` is None when the spec has no size limit.
 Spec = collections.namedtuple("Spec", "path default_runtime rows bloat_gb")
 
@@ -94,7 +95,7 @@ def _row(path, entry):
         return _device_row(path, entry, where)
     if entry["kind"] == android_emulator.KIND:
         return _emulator_row(path, entry, where)
-    _refuse_fields(path, entry, where, ("udid",) + PORT_FIELDS)
+    _refuse_fields(path, entry, where, ("udid",) + EMULATOR_ONLY_FIELDS)
     for field in TEXT_FIELDS:
         if not _is_text(entry.get(field)):
             raise files.Unreadable(path, "%s: no %s" % (where, field))
@@ -102,7 +103,7 @@ def _row(path, entry):
     if "runtime_id" in entry and not (isinstance(runtime_id, str) and ios_simulator.is_identifier(runtime_id)):
         raise files.Unreadable(path, "%s: runtime_id is not 1 to 128 characters from A-Z a-z 0-9 . _ -" % where)
     return Row(entry["slot"], entry["kind"], entry["name"], entry["model"], entry["runtime"], runtime_id, None,
-               _on_request(path, entry, where), None, None)
+               _on_request(path, entry, where), None, None, None)
 
 
 def _on_request(path, entry, where):
@@ -115,10 +116,10 @@ def _on_request(path, entry, where):
 def _device_row(path, entry, where):
     if not _is_text(entry.get("name")):
         raise files.Unreadable(path, "%s: no name" % where)
-    _refuse_fields(path, entry, where, SIMULATOR_ONLY_FIELDS + ("on_request",) + PORT_FIELDS)
+    _refuse_fields(path, entry, where, SIMULATOR_ONLY_FIELDS + ("on_request",) + EMULATOR_ONLY_FIELDS)
     if not ios_device.is_udid(entry.get("udid")):
         raise files.Unreadable(path, "%s: udid is not 1 to 64 characters from A-Z a-z 0-9 -" % where)
-    return Row(entry["slot"], entry["kind"], entry["name"], None, None, None, entry["udid"], False, None, None)
+    return Row(entry["slot"], entry["kind"], entry["name"], None, None, None, entry["udid"], False, None, None, None)
 
 
 def _emulator_row(path, entry, where):
@@ -133,8 +134,12 @@ def _emulator_row(path, entry, where):
                                % (where, android_emulator.LOWEST_SERVER_PORT, android_emulator.HIGHEST_SERVER_PORT,
                                   android_emulator.DEFAULT_SERVER_PORT, android_emulator.RESERVED_PORTS[0],
                                   android_emulator.RESERVED_PORTS[-1]))
+    system_image = entry.get("system_image")
+    if "system_image" in entry and not android_emulator.is_system_image(system_image):
+        raise files.Unreadable(path, "%s: system_image is not three parts joined by /, each 1 to 64 characters "
+                                     "from A-Z a-z 0-9 . _ - and none . or .." % where)
     return Row(entry["slot"], entry["kind"], entry["name"], None, None, None, None,
-               _on_request(path, entry, where), entry["console_port"], entry["adb_server_port"])
+               _on_request(path, entry, where), entry["console_port"], entry["adb_server_port"], system_image)
 
 
 def _refuse_fields(path, entry, where, fields):

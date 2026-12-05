@@ -32,6 +32,10 @@ SKIP_REASONS = {
     converge.NO_RUNTIME: "no available runtime is named %(runtime)s",
     converge.NO_RUNTIME_ID: "no available runtime has its runtime_id",
 }
+AVD_SKIP_REASONS = {
+    converge.NO_IMAGE: "no system image %(image)s is under %(images)s",
+    converge.NO_CPU: "the emulator runs no image whose ABI is %(abi)s",
+}
 
 
 class UsageError(Exception):
@@ -118,36 +122,44 @@ def _run_verb(verb, args):
 
 
 def converge_pool(options):
-    """Plans from the spec's simulator rows and one live listing; with --apply, carries the plan out. Exit 1 when
-    anything waits, is shared, is ambiguous, or failed; with --check, when anything differs from
-    the spec."""
+    """Plans from the spec's simulator rows and one live listing, and from its emulator rows and the
+    AVD home; with --apply, carries the plan out. A spec with emulator rows and no simulator row
+    fetches no listing. Exit 1 when anything waits, is shared, is ambiguous, is in the way, or
+    failed; with --check, when anything differs from the spec."""
     path = cli.spec_path(options.spec)
     pool_spec = spec.load(path)
     if pool_spec is None:
         sys.stderr.write("No pool spec at %s. %s writes one.\n" % (path, INIT_COMMAND))
         return exits.NO_POOL
-    document = live_listing()
-    if document is None:
-        sys.stderr.write("xcrun simctl list failed, so nothing was created or deleted.\n")
-        return exits.NO_POOL
     rows = [row for row in pool_spec.rows if row.kind == ios_simulator.KIND]
-    slots = cli.slots_of(pool_spec.rows, ios_simulator.devices_in(document)
-                         + cli.devices_of(listing.NO_LISTING, pool_spec.rows), None)
+    emulator_rows = [row for row in pool_spec.rows if row.kind == android_emulator.KIND]
+    document = None
+    if rows or not emulator_rows:
+        document = live_listing()
+        if document is None:
+            sys.stderr.write("xcrun simctl list failed, so nothing was created or deleted.\n")
+            return exits.NO_POOL
+    simulators = [] if document is None else ios_simulator.devices_in(document)
+    slots = cli.slots_of(pool_spec.rows, simulators + cli.devices_of(listing.NO_LISTING, pool_spec.rows), None)
     with store.locked(cli.state_dir()) as locked_store:
         holders = {lease["device_id"]: lease["owner"] for lease in locked_store.leases}
         moment = cli.now()
-        listing.write_cache(cli.state_dir(), document, moment)
+        if document is not None:
+            listing.write_cache(cli.state_dir(), document, moment)
         reaped, dropped, _ = cli.tidy(slots, locked_store, moment, None, False)
         if reaped or dropped:
             locked_store.save()
         kept_holders = {lease["device_id"]: lease["owner"] for lease in locked_store.leases}
-    steps = converge.plan(rows, document, holders)
-    sized = converge.sizes(rows, document, pool_spec.bloat_gb, kept_holders)
+    steps, sized, retired = [], [], []
+    if document is not None:
+        steps = converge.plan(rows, document, holders)
+        sized = converge.sizes(rows, document, pool_spec.bloat_gb, kept_holders)
+        retired = converge.retired(rows, document)
+    avd_steps = converge.avd_plan(emulator_rows)
     if options.check:
-        return check(steps, sized)
-    retired = converge.retired(rows, document)
+        return check(steps + avd_steps, sized, "simulators" if not emulator_rows else "devices")
     lines = [plan_line(step) for step in steps]
-    is_settled = converge.is_converged(steps)
+    is_settled = converge.is_converged(steps + avd_steps)
     if options.apply:
         done = converge.carry_out(steps, ios_simulator.CHANGE_TIMEOUT_SECONDS)
         lines = [line for step, line in zip(steps, lines) if not isinstance(step, converge.Delete)
@@ -158,21 +170,40 @@ def converge_pool(options):
             recache()
     lines.extend(size_line(found) for found in sized)
     lines.extend(retired_lines(retired, {row.runtime for row in rows}))
+    avd_lines, is_made = avd_outcome_lines(avd_steps, options.apply)
+    lines.extend(avd_lines)
     for line in lines:
         print(line)
     if not lines:
-        print("The simulators match the spec.")
-    return exits.OK if is_settled else NOT_CONVERGED
+        print("The simulators match the spec." if not emulator_rows else "The devices match the spec.")
+    return exits.OK if is_settled and is_made else NOT_CONVERGED
 
 
-def check(steps, sized):
+def avd_outcome_lines(avd_steps, is_applied):
+    """The emulator rows' lines, and whether every AVD this run tried to create was made."""
+    if not is_applied:
+        return [plan_line(step) for step in avd_steps], True
+    failures = dict((step.row.slot, reason) for step, reason in converge.create_avds(avd_steps))
+    lines = [plan_line(step) if not isinstance(step, converge.AvdCreate)
+             else avd_create_line(step, failures[step.row.slot]) for step in avd_steps]
+    return lines, not any(failures.values())
+
+
+def avd_create_line(step, failure):
+    if failure is None:
+        return "created %s: %s" % (row_text(step.row), android_emulator.folder_path(step.row.name))
+    return "failed: %s was not created: %s" % (row_text(step.row), failure)
+
+
+def check(steps, sized, kinds):
     """Silent and 0 when nothing differs from the spec; else a summary and 1. A skipped row, a
-    size that cannot be read and a retired runtime do not count."""
-    lines = [plan_line(step) for step in steps if not isinstance(step, converge.Skipped)]
+    size that cannot be read, a retired runtime, an emulator row with no image and an AVD on
+    another image do not count."""
+    lines = [plan_line(step) for step in steps if not isinstance(step, converge.NOT_DRIFT)]
     lines.extend(size_line(found) for found in sized if isinstance(found, converge.Oversized))
     if not lines:
         return exits.OK
-    print("The simulators do not match the spec:")
+    print("The %s do not match the spec:" % kinds)
     for line in lines:
         print("  %s" % line)
     print("%s prints the plan." % CONVERGE_COMMAND)
@@ -221,6 +252,19 @@ def plan_line(step):
     if isinstance(step, converge.Skipped):
         reason = SKIP_REASONS[step.reason] % {"model": step.row.model, "runtime": step.row.runtime}
         return "skipped: %s, because %s" % (row, reason)
+    if isinstance(step, converge.AvdCreate):
+        return "would create %s from %s" % (row, step.row.system_image)
+    if isinstance(step, converge.AvdSkipped):
+        return "skipped: %s, because %s" % (row, AVD_SKIP_REASONS[step.reason] % {
+            "image": step.row.system_image, "abi": step.row.system_image.split("/")[-1],
+            "images": os.path.join(android_emulator.sdk_dir(), android_emulator.IMAGES_FOLDER)})
+    if isinstance(step, converge.AvdNoImage):
+        return "%s: no AVD, and the row names no system_image to create it from" % row
+    if isinstance(step, converge.AvdOtherImage):
+        return "%s: its AVD is from another image; to replace it, remove %s and %s" % (row, step.ini, step.folder)
+    if isinstance(step, converge.AvdInTheWay):
+        return "%s: %s is in the way; remove it, or make the AVD whole, before converge creates one" % (
+            row, step.path)
     if isinstance(step, converge.SharedName):
         return "several devices have %s's name, none is changed; resolve them by hand: %s" % (
             row, ", ".join(step.device_ids))

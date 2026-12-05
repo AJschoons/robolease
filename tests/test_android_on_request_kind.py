@@ -12,7 +12,6 @@ import json
 import time
 import unittest
 
-from tests.fake_android import LIST_AVDS
 from tests.lease_harness import ANDROID_KIND, STEP_WAIT, android_row, device_row, row
 from tests.three_kind_pool import (
     A, AT_ONCE_SECONDS, AVD_4, B, LETTERED, LONG_WAIT, SHORT_WAIT, SIM_1, SIM_2, ThreeKindTestCase,
@@ -119,7 +118,7 @@ class OnlyAnOnRequestAndroidRow(ThreeKindTestCase):
 
     def test_exits_4__for_acquire_kind_android_emulator_when_list_avds_exits_1(self):
         """with the Android listing unknown it is exit 4 — whether the listing is known still reads every Android slot (D8 "One thing still reads every Android slot: whether the Android listing is known (010's D6, exit 4)"; row 7)"""
-        self.android.set_exit(LIST_AVDS, 1)
+        self.given_unreadable_avd_home()
 
         result = self.acquire(A, "--kind", ANDROID_KIND)
 

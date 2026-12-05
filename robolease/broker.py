@@ -279,8 +279,8 @@ def reap(slots, leases, now, is_gone, spared_owner, finishes_abandoned, start_ab
     abandoned. `is_gone(pid, started)` answers for pid evidence and for a lease's emulator. The
     held lease of `spared_owner`, the caller, is dropped only as vanished: the caller is there to
     renew it.
-    An abandoned release, and a reaped lease whose emulator is not provably gone, is never dropped
-    here: when `finishes_abandoned` it is stamped releasing now and reported, for the caller to
+    An abandoned release, a reaped lease whose emulator is not provably gone, and an abandoned start
+    that recorded no emulator are never dropped here: when `finishes_abandoned` it is stamped releasing now and reported, for the caller to
     stop its device and then remove it; otherwise it is left as it is and not reported. Never
     shuts a device down. Returns the `status --json` entries of the leases reaped, and the leases
     stamped."""
@@ -290,7 +290,8 @@ def reap(slots, leases, now, is_gone, spared_owner, finishes_abandoned, start_ab
         reason = reason_to_reap(lease, slots, now, is_gone, spared_owner, start_abandoned_after)
         if reason is None:
             continue
-        if reason == RELEASE_ABANDONED or (lease["state"] != RELEASING and may_be_running(lease, is_gone)):
+        if reason == RELEASE_ABANDONED or (lease["state"] != RELEASING and may_be_running(lease, is_gone)) or (
+                reason == START_ABANDONED and lease["emulator"] is None):
             if not finishes_abandoned:
                 continue
             lease.update(state=RELEASING, releasing_at=now)

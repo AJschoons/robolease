@@ -8,9 +8,7 @@ set up by `tests/lease_harness.py`. Now is the clock seam, `CLOCK`."""
 import unittest
 
 from tests.fake_android import write_decoy
-from tests.lease_harness import ANDROID_SLOT, CLOCK, OWNER, AndroidTestCase
-
-AVD_HOME = "/Users/you/.android/avd-example"
+from tests.lease_harness import ANDROID_SLOT, AVD_1, CLOCK, OWNER, AndroidTestCase
 
 
 class SdkPool(AndroidTestCase):
@@ -97,16 +95,21 @@ class SdkUnderHome(SdkPool):
 
 class EmulatorEnvironment(SdkPool):
 
-    def test_passes_the_callers_android_avd_home_to_the_listing_and_the_emulator__when_one_is_set(self):
-        """the AVD home is whatever the emulator itself reads: the caller's `ANDROID_AVD_HOME` reaches both `-list-avds` and the start (D4 "The AVD home is whatever the emulator itself reads: the tool passes its environment through")"""
-        result = self.acquire_android(OWNER, env=self.env(ANDROID_AVD_HOME=AVD_HOME))
+    def test_passes_the_callers_android_avd_home_to_the_emulator__when_one_is_set(self):
+        """the AVD home is whatever the emulator itself reads: the caller's `ANDROID_AVD_HOME`, which lists the AVD, reaches the start (D4 "The AVD home is whatever the emulator itself reads: the tool passes its environment through"; 011 D9)"""
+        result = self.acquire_android(OWNER, env=self.env(ANDROID_AVD_HOME=str(self.avd_home)))
 
         self.assertEqual(0, result.returncode, result.stderr)
-        self.assertEqual({AVD_HOME}, {call["env"]["ANDROID_AVD_HOME"] for call in self.android.emulator_calls()})
+        self.assertEqual({str(self.avd_home)},
+                         {call["env"]["ANDROID_AVD_HOME"] for call in self.android.emulator_calls()})
 
-    def test_sets_no_android_avd_home_for_the_listing_or_the_emulator__when_the_caller_has_none(self):
-        """with none in the caller's environment, neither `-list-avds` nor the start sees one (D4 "and sets no `ANDROID_AVD_HOME`")"""
-        result = self.acquire_android(OWNER)
+    def test_sets_no_android_avd_home_for_the_emulator__when_the_caller_has_none(self):
+        """with none in the caller's environment, the AVD is listed from `~/.android/avd` and the start sees no `ANDROID_AVD_HOME` (D4 "and sets no `ANDROID_AVD_HOME`"; 011 D4)"""
+        default_home = self.home / ".android" / "avd"
+        self.given_avd_home(default_home)
+        (default_home / (AVD_1 + ".ini")).write_text("avd.ini.encoding=UTF-8\n", encoding="utf-8")
+        (default_home / (AVD_1 + ".avd")).mkdir()
+        result = self.acquire_android(OWNER, env=self.env(ANDROID_AVD_HOME=None))
 
         self.assertEqual(0, result.returncode, result.stderr)
         self.assertEqual({None}, {call["env"]["ANDROID_AVD_HOME"] for call in self.android.emulator_calls()})

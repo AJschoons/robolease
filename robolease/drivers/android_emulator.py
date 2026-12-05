@@ -1,22 +1,37 @@
-"""The `android-emulator` driver: the AVD listing from `emulator -list-avds`, and starting, polling
-and stopping a slot's emulator. Both tools run by full path under the SDK, never from `PATH`, and
-every `adb` call names the slot's own server with `-P`."""
+"""The `android-emulator` driver: the AVD listing read from the AVD home, creating an AVD from a
+system image, and starting, polling and stopping a slot's emulator. Both tools run by full path
+under the SDK, never from `PATH`, and every `adb` call names the slot's own server with `-P`."""
 import collections
 import os
 import re
 import signal
+import stat
 import subprocess
 import time
 
 from robolease import files, liveness
 
 KIND = "android-emulator"
-LIST_TIMEOUT_SECONDS = 60
 ADB_TIMEOUT_SECONDS = 10
 SAVE_TIMEOUT_SECONDS = 60
 EXIT_WAIT_SECONDS = 60
 EXIT_POLL_SECONDS = 0.1
 DEFAULT_SDK = "~/Library/Android/sdk"
+DEFAULT_AVD_HOME = "~/.android/avd"
+INI_SUFFIX = ".ini"
+AVD_SUFFIX = ".avd"
+CONFIG_NAME = "config.ini"
+IMAGES_FOLDER = "system-images"
+IMAGE_KEY = "image.sysdir.1"
+IMAGE_PART_FORM = re.compile(r"[A-Za-z0-9._-]{1,64}")
+IMAGE_PARTS = 3
+# The emulator's CPU for an image's ABI, its last path part; an image of any other ABI is not created.
+CPU_OF_ABI = {"arm64-v8a": "arm64", "x86_64": "x86_64"}
+# A phone-sized profile beside the image's own keys: the two-key minimum boots, with the
+# emulator's defaults for screen and storage.
+PROFILE = (("hw.sdCard", "no"), ("hw.ramSize", "2048"), ("disk.dataPartition.size", "6G"),
+           ("hw.lcd.width", "1080"), ("hw.lcd.height", "2400"), ("hw.lcd.density", "420"),
+           ("hw.keyboard", "yes"), ("hw.gpu.enabled", "yes"), ("hw.gpu.mode", "auto"))
 NAME_FORM = re.compile(r"[A-Za-z0-9._-]{1,64}")
 SERIAL_PREFIX = "emulator-"
 FIRST_CONSOLE_PORT = 5600
@@ -82,18 +97,143 @@ def is_lease_part(lease):
             and (starting_at is None or files.is_integer(starting_at)))
 
 
-def list_avds(timeout):
-    """Every AVD `emulator -list-avds` prints, a line in the name form each; None when it cannot
-    run, exits non-zero or runs past `timeout` seconds."""
+def avd_home():
+    """`ANDROID_AVD_HOME` when set and not empty, else `$ANDROID_USER_HOME/avd`, else `~/.android/avd`."""
+    if os.environ.get("ANDROID_AVD_HOME"):
+        return os.environ["ANDROID_AVD_HOME"]
+    if os.environ.get("ANDROID_USER_HOME"):
+        return os.path.join(os.environ["ANDROID_USER_HOME"], "avd")
+    return os.path.expanduser(DEFAULT_AVD_HOME)
+
+
+def ini_path(name):
+    return os.path.join(avd_home(), name + INI_SUFFIX)
+
+
+def folder_path(name):
+    return os.path.join(avd_home(), name + AVD_SUFFIX)
+
+
+def list_avds():
+    """Every AVD whose `<name>.ini` is a regular file in the AVD home, its name in the name form;
+    none when the AVD home does not exist, and None when it cannot be read."""
+    home = avd_home()
     try:
-        result = subprocess.run([emulator_path(), "-list-avds"], stdin=subprocess.DEVNULL, capture_output=True,
-                                timeout=timeout)
-    except (OSError, subprocess.TimeoutExpired):
+        entries = os.listdir(home)
+    except FileNotFoundError:
+        return []
+    except OSError:
         return None
-    if result.returncode != 0:
+    names = sorted(entry[:-len(INI_SUFFIX)] for entry in entries if entry.endswith(INI_SUFFIX))
+    return [Avd(name, name, None, None, False, True, None, KIND) for name in names
+            if is_name(name) and _is_regular(os.path.join(home, name + INI_SUFFIX))]
+
+
+def home_entries():
+    """The names in the AVD home, exactly as stored; none when it cannot be read."""
+    try:
+        return set(os.listdir(avd_home()))
+    except OSError:
+        return set()
+
+
+def _is_regular(path):
+    try:
+        return stat.S_ISREG(os.stat(path).st_mode)
+    except OSError:
+        return False
+
+
+def is_system_image(text):
+    """Whether `text` is three parts joined by `/`, each 1 to 64 characters from A-Z a-z 0-9 . _ -,
+    none `.` or `..`."""
+    if not isinstance(text, str):
+        return False
+    parts = text.split("/")
+    return len(parts) == IMAGE_PARTS and all(IMAGE_PART_FORM.fullmatch(part) and part not in (".", "..")
+                                             for part in parts)
+
+
+def image_folder(system_image):
+    return os.path.join(sdk_dir(), IMAGES_FOLDER, *system_image.split("/"))
+
+
+def image_value(system_image):
+    """`image.sysdir.1` as Android writes it: the folder under the SDK, with a trailing `/`."""
+    return "%s/%s/" % (IMAGES_FOLDER, system_image)
+
+
+def cpu_of(system_image):
+    return CPU_OF_ABI.get(system_image.split("/")[-1])
+
+
+def image_of(name):
+    """The `image.sysdir.1` in AVD `name`'s `config.ini`; None when there is none or it cannot be read."""
+    try:
+        with open(os.path.join(folder_path(name), CONFIG_NAME), encoding="utf-8", errors="replace") as config:
+            lines = config.read().splitlines()
+    except OSError:
         return None
-    names = [line for line in result.stdout.decode("utf-8", "replace").splitlines() if is_name(line)]
-    return [Avd(name, name, None, None, False, True, None, KIND) for name in names]
+    for line in lines:
+        key, is_pair, value = line.partition("=")
+        if is_pair and key.strip() == IMAGE_KEY:
+            return value.strip()
+    return None
+
+
+def create(name, system_image):
+    """Makes AVD `name` from `system_image`: the AVD home and its parents when missing, then
+    `<name>.avd/config.ini`, then `<name>.ini` last, none of them over an existing path. Returns
+    None when it is made; else the reason, every path this call made removed."""
+    made = []
+    try:
+        _make_folders(avd_home(), made)
+        folder = folder_path(name)
+        os.mkdir(folder)
+        made.append(folder)
+        _write_new(os.path.join(folder, CONFIG_NAME), _config_text(name, system_image), made)
+        _write_new(ini_path(name), "avd.ini.encoding=UTF-8\npath=%s\n" % folder, made)
+        return None
+    except OSError as error:
+        for path in reversed(made):
+            _remove(path)
+        return error.strerror or type(error).__name__
+
+
+def _remove(path):
+    try:
+        if os.path.isdir(path) and not os.path.islink(path):
+            os.rmdir(path)
+        else:
+            os.remove(path)
+    except OSError:
+        pass
+
+
+def _make_folders(path, made):
+    """Makes `path` and its missing parents, each appended to `made` as it is made."""
+    if os.path.isdir(path):
+        return
+    parent = os.path.dirname(path)
+    if parent != path:
+        _make_folders(parent, made)
+    os.mkdir(path)
+    made.append(path)
+
+
+def _write_new(path, text, made):
+    descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+    made.append(path)
+    with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+        handle.write(text)
+
+
+def _config_text(name, system_image):
+    parts = system_image.split("/")
+    pairs = (("avd.ini.encoding", "UTF-8"), ("AvdId", name), ("avd.ini.displayname", name), ("abi.type", parts[2]),
+             ("hw.cpu.arch", cpu_of(system_image)), (IMAGE_KEY, image_value(system_image)),
+             ("tag.id", parts[1])) + PROFILE
+    return "".join("%s=%s\n" % pair for pair in pairs)
 
 
 def adb(server_port, arguments, timeout):
@@ -140,6 +280,9 @@ def stop(lease, deadline, save_timeout, adb_timeout, exit_wait):
     the recorded process."""
     emulator = lease["emulator"]
     if emulator is None:
+        # A start that recorded no emulator: end only what the slot's server shows to be its AVD.
+        if lease["starting_at"] is not None:
+            end_unrecorded(lease, deadline, adb_timeout, exit_wait)
         return
     if lease["starting_at"] is None:
         port, serial = lease["adb_server_port"], lease["serial"]
@@ -150,6 +293,19 @@ def stop(lease, deadline, save_timeout, adb_timeout, exit_wait):
         while not liveness.is_gone(emulator["pid"], emulator["started"]) and time.monotonic() < wait_until:
             time.sleep(EXIT_POLL_SECONDS)
     kill_if_same(emulator["pid"], emulator["started"])
+
+
+def end_unrecorded(lease, deadline, adb_timeout, exit_wait):
+    """`emu kill` to the device on the lease's serial, only when the slot's server shows it to be the
+    lease's AVD, then a wait of up to `exit_wait` seconds for it to leave; no signal to any process."""
+    port, serial, name = lease["adb_server_port"], lease["serial"], lease["name"]
+    if not _prints(port, serial, ["getprop", "ro.boot.qemu.avd_name"], name, min(adb_timeout, deadline - time.monotonic())):
+        return
+    adb(port, ["-s", serial, "emu", "kill"], min(adb_timeout, deadline - time.monotonic()))
+    wait_until = min(deadline, time.monotonic() + exit_wait)
+    while time.monotonic() < wait_until and _prints(port, serial, ["getprop", "ro.boot.qemu.avd_name"], name,
+                                                    min(adb_timeout, wait_until - time.monotonic())):
+        time.sleep(EXIT_POLL_SECONDS)
 
 
 def kill_if_same(pid, started):

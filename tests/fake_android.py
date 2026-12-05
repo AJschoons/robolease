@@ -20,18 +20,22 @@ The fake `emulator`:
   `SIGINT`, `SIGHUP`), as a real emulator could save on those; `SIGKILL` leaves no record. Before
   Python starts, its wrapper appends its pid to `launched.txt` (a start the test did not make
   itself) and writes the start time `FakePs` reports for its pid (`EMULATOR_STARTED` unless the
-  test set another, none after `start_time_unreadable`), so the tool can read it as `ps` would.
+  test set another, none after `start_time_unreadable`, which it marks instead), so the tool can
+  read it as `ps` would; `FakePs.wait_for_launches` keeps `ps` from answering before it has. After
+  `kill_caller_at_next_start`, the next such wrapper first sends `SIGKILL` to its parent, the
+  command that launched it, so that command dies before it can record the emulator's pid.
 
 The fake `adb` takes `-P <port>` and `-s <serial>` before its command and answers `start-server`,
 `kill-server`, D8's three `shell` calls (`getprop sys.boot_completed`, `getprop
 ro.boot.qemu.avd_name`, `touch /sdcard/Download/.robolease-started`), `emu avd snapshot save
-default_boot` and `emu kill`; anything else is exit 1. A `shell` or `emu` call reaches an emulator
+default_boot`, `emu avd name` (the AVD, then `OK`, as the console answers) and `emu kill`; anything
+else is exit 1. A `shell` or `emu` call reaches an emulator
 only as the real one would: `-s emulator-<P>` naming a live fake emulator on console port P whose
 `ANDROID_ADB_SERVER_PORT` equals `-P`; otherwise it is exit 1, device not found. Each operation
 can be made to exit non-zero (`<operation>.exit`, or `<operation>.exits` by call), to wait on a
 block (`<operation>.block`), to answer late (`<operation>.sleep`) or to answer other text
-(`<operation>.answers`, by call, the last repeated). By default `sys.boot_completed` prints `1` and
-`ro.boot.qemu.avd_name` the AVD the emulator was started with.
+(`<operation>.answers`, by call, the last repeated). By default `sys.boot_completed` prints `1`, and
+`ro.boot.qemu.avd_name` and `emu avd name` the AVD the emulator was started with.
 
 A test never runs the real SDK: the tool finds these by `ANDROID_HOME`, `ANDROID_SDK_ROOT` or
 `~/Library/Android/sdk` under the scratch home, and nothing here is put on `PATH`.
@@ -57,6 +61,9 @@ AT_ONCE = "emulator.exit"
 AT_ONCE_ON_PORT = "emulator-%s.exit"
 START_UNREADABLE = "emulator.start-unreadable"
 KILL_IGNORED = "emu-kill.ignored"
+# One-shot: the next emulator the tool starts kills its caller with `SIGKILL` before its start time
+# can be read, then stays alive unrecorded (011's D17, L3).
+KILLS_CALLER = "emulator.kills-caller"
 GIVEN_VARIABLE = "FAKE_ANDROID_GIVEN"
 GIVEN_LOG_VARIABLE = "FAKE_ANDROID_LOG"
 POLL_SECONDS = 0.02
@@ -79,6 +86,7 @@ AVD_NAME = "avd-name"
 STORAGE = "storage"
 SNAPSHOT_SAVE = "snapshot-save"
 EMU_KILL = "emu-kill"
+EMU_AVD_NAME = "emu-avd-name"
 SHELL_OPERATIONS = {
     ("getprop", "sys.boot_completed"): BOOT_COMPLETED,
     ("getprop", "ro.boot.qemu.avd_name"): AVD_NAME,
@@ -86,6 +94,7 @@ SHELL_OPERATIONS = {
 }
 EMU_OPERATIONS = {
     ("avd", "snapshot", "save", "default_boot"): SNAPSHOT_SAVE,
+    ("avd", "name"): EMU_AVD_NAME,
     ("kill",): EMU_KILL,
 }
 POLLS = (BOOT_COMPLETED, AVD_NAME, STORAGE)
@@ -312,6 +321,9 @@ def adb(control, argv):
         sys.stdout.write("%s\n" % by_call(control, operation, "answers", "1"))
     elif operation == AVD_NAME:
         sys.stdout.write("%s\n" % by_call(control, operation, "answers", device["avd"]))
+    elif operation == EMU_AVD_NAME:
+        # As the emulator console answers `avd name`: the AVD, then `OK`.
+        sys.stdout.write("%s\nOK\n" % by_call(control, operation, "answers", device["avd"]))
     elif operation == SNAPSHOT_SAVE:
         sys.stdout.write("OK %s\n" % ADB_SAID)
     elif operation == EMU_KILL:
@@ -354,14 +366,21 @@ class FakeAndroid:
             'if [ "$#" -ne 1 ] || [ "$1" != "-list-avds" ]; then\n'
             '  if [ "${%(given)s:-}" != 1 ]; then\n'
             '    echo "$$" >> %(control)s/%(launched)s\n'
+            '    if [ -e %(control)s/%(kills_caller)s ]; then\n'
+            '      rm -f %(control)s/%(kills_caller)s\n'
+            '      kill -9 "$PPID"\n'
+            '    fi\n'
             '  fi\n'
             '  if [ ! -e %(control)s/%(unreadable)s ]; then\n'
-            '    cat %(control)s/%(started)s > %(starts)s\n'
+            '    cat %(control)s/%(started)s > %(starts)s.partial\n'
+            '    mv %(starts)s.partial %(starts)s\n'
+            '  else\n'
+            '    : > %(starts)s.unreadable\n'
             '  fi\n'
             'fi\n'
             'exec /usr/bin/python3 %(here)s %(control)s emulator "$@"\n'
         ) % {"control": control, "unreadable": START_UNREADABLE, "started": STARTED_TEXT, "starts": starts,
-             "here": here, "given": GIVEN_VARIABLE, "launched": LAUNCHED})
+             "here": here, "given": GIVEN_VARIABLE, "launched": LAUNCHED, "kills_caller": KILLS_CALLER})
         self._write_wrapper(self.adb_path, '#!/bin/sh\nexec /usr/bin/python3 %s %s adb "$@"\n' % (here, control))
 
     @staticmethod
@@ -393,7 +412,7 @@ class FakeAndroid:
                                                              encoding="utf-8")
 
     def set_answers(self, operation, answers):
-        """What `BOOT_COMPLETED` or `AVD_NAME` prints, by call, the last repeated."""
+        """What `BOOT_COMPLETED`, `AVD_NAME` or `EMU_AVD_NAME` prints, by call, the last repeated."""
         (self.control / ("%s.answers" % operation)).write_text(json.dumps(list(answers)), encoding="utf-8")
 
     def set_delay(self, operation, seconds):
@@ -417,6 +436,12 @@ class FakeAndroid:
         """`ps` can report no start time for an emulator started from now."""
         (self.control / START_UNREADABLE).write_text("", encoding="utf-8")
 
+    def kill_caller_at_next_start(self):
+        """The next emulator the tool starts kills the process that started it (`acquire` or the
+        `run` wrapper) with `SIGKILL` as soon as it is launched, before its start time can be read,
+        and then comes up as usual: launched, never recorded. Later starts are as before."""
+        (self.control / KILLS_CALLER).write_text("", encoding="utf-8")
+
     def emu_kill_leaves_running(self):
         """`emu kill` is recorded and answered, and the emulator stays alive."""
         (self.control / KILL_IGNORED).write_text("", encoding="utf-8")
@@ -439,6 +464,20 @@ class FakeAndroid:
         block = self.control / ("%s.block" % operation)
         if block.exists():
             block.unlink()
+
+    # MARK: The SDK's system images (011's D3, D7)
+
+    @property
+    def system_images(self):
+        """`<sdk>/system-images`, the folder a row's `system_image` is a path under."""
+        return self.sdk / "system-images"
+
+    def given_system_image(self, image):
+        """The folder `<sdk>/system-images/<image>`, made with its parents and left empty: an image
+        is installed when its folder is there (011's D7). Returns the folder."""
+        folder = self.system_images / image
+        folder.mkdir(parents=True, exist_ok=True)
+        return folder
 
     # MARK: What they were asked
 

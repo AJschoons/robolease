@@ -14,6 +14,8 @@ STOP_LIMIT_SECONDS = broker.RELEASE_ABANDONED_AFTER_SECONDS
 # Seconds: a whole start and its poll, a whole stop, the wait for an exit after `emu kill`, the
 # snapshot save, and every other `adb` call.
 Limits = collections.namedtuple("Limits", "start poll stop exit_wait save adb")
+# A start's end: the held lease, or None; and whether its emulator was launched, which wrote its log.
+Started = collections.namedtuple("Started", "lease is_launched")
 
 
 def is_emulator(lease):
@@ -26,8 +28,8 @@ def log_path(state_dir, slot):
 
 def start(granted, state_dir, now, signals, limits):
     """Starts the emulator of `granted`, a starting lease, and waits until it is usable or
-    `limits.start` seconds pass. Returns the lease, held, or None when the start failed; its lease
-    is then removed if it is still this start's. A signal `signals` raises, or one it let go since
+    `limits.start` seconds pass. Returns `Started`: the lease, held, or None when the start failed,
+    its lease then removed if it is still this start's. A signal `signals` raises, or one it let go since
     the grant, ends the start the same way before it is raised."""
     process = None
     try:
@@ -36,25 +38,27 @@ def start(granted, state_dir, now, signals, limits):
         if signals.missed is not None:
             raise runner.Interrupted(signals.missed)
         if update(state_dir, granted, signals, lambda mine: mine.update(starting_at=now())) is None:
-            return None
+            return Started(None, False)
         deadline = time.monotonic() + limits.start
         port, serial, slot = granted["adb_server_port"], granted["serial"], granted["slot"]
         android_emulator.adb(port, ["start-server"], limits.adb)
         with signals.held():
             process = android_emulator.launch(granted["name"], android_emulator.console_port_of(serial), port,
                                               log_path(state_dir, slot), runner.unblock_passed_on)
-        started = None if process is None else liveness.start_time(process.pid)
+        if process is None:
+            return Started(fail(granted, process, state_dir, signals, limits), False)
+        started = liveness.start_time(process.pid)
         if started is None or not broker.is_start_time(started) or update(
                 state_dir, granted, signals,
                 lambda mine: mine.update(emulator={"pid": process.pid, "started": started})) is None:
-            return fail(granted, process, state_dir, signals, limits)
+            return Started(fail(granted, process, state_dir, signals, limits), True)
         while not android_emulator.is_usable(port, serial, granted["name"],
                                              min(limits.adb, deadline - time.monotonic())):
             if process.poll() is not None or time.monotonic() >= deadline:
-                return fail(granted, process, state_dir, signals, limits)
+                return Started(fail(granted, process, state_dir, signals, limits), True)
             time.sleep(limits.poll)
         held = update(state_dir, granted, signals, lambda mine: confirm(mine, signals))
-        return fail(granted, process, state_dir, signals, limits) if held is None else held
+        return Started(fail(granted, process, state_dir, signals, limits) if held is None else held, True)
     except runner.Interrupted:
         fail(granted, process, state_dir, signals, limits)
         raise

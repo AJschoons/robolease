@@ -1627,9 +1627,8 @@ FORMATS_CWD = "/work/app"
 BASE_LEASE_KEYS = {"schema", "slot", "kind", "device_id", "name", "runtime", "owner", "evidence", "cwd",
                    "acquired_at", "renewed_at", "state", "releasing_at"}
 ANDROID_LEASE_KEYS = BASE_LEASE_KEYS | {"serial", "adb_server_port", "emulator", "starting_at"}
-# The seams for D8's poll, about once a second, and D5's listing limit, 60 seconds.
+# The seam for D8's poll, about once a second.
 START_POLL_SEAM = "_ROBOLEASE_START_POLL"
-AVD_LIST_LIMIT_SEAM = "_ROBOLEASE_AVD_LIST_TIMEOUT"
 QUICK_START_POLL = 0.05
 STEP_WAIT = 20
 # The seams for D9's start limit (180 s) and D10's stop: the wait for the pid to end after `emu kill`
@@ -1701,6 +1700,48 @@ def calls_in_short(calls):
     return [(call["operation"], call["port"], call["serial"]) for call in calls]
 
 
+# MARK: - AVDs on disk (011's D3, D4, D9)
+
+# System images in 011's D3 form: three parts, the folder's path under `<sdk>/system-images/`.
+SYSTEM_IMAGE = "android-37.0/google_apis_playstore/arm64-v8a"
+OTHER_SYSTEM_IMAGE = "android-36.0/google_apis/arm64-v8a"
+X86_SYSTEM_IMAGE = "android-37.0/google_apis/x86_64"
+AVD_HOME_VARIABLE = "ANDROID_AVD_HOME"
+USER_HOME_VARIABLE = "ANDROID_USER_HOME"
+
+
+def tree_of(path):
+    """Everything under the folder `path`, for comparing before and after a command: a sorted list
+    of (path relative to `path`, "folder" | "file" | "link", a file's bytes or a link's target);
+    None when nothing is at `path`."""
+    root = Path(path)
+    if not os.path.lexists(str(root)):
+        return None
+    entries = []
+    for folder, folders, names in os.walk(str(root)):
+        for name in folders + names:
+            full = Path(folder) / name
+            relative = str(full.relative_to(root))
+            if full.is_symlink():
+                entries.append((relative, "link", os.readlink(str(full))))
+            elif full.is_dir():
+                entries.append((relative, "folder", None))
+            else:
+                entries.append((relative, "file", full.read_bytes()))
+    return sorted(entries)
+
+
+def ini_values(path):
+    """The `key=value` lines of an AVD's `<name>.ini` or `config.ini`, each key to its value, the
+    spaces around both removed; a line with no `=` is ignored."""
+    values = {}
+    for line in Path(path).read_text(encoding="utf-8").splitlines():
+        key, separator, value = line.partition("=")
+        if separator:
+            values[key.strip()] = value.strip()
+    return values
+
+
 class AndroidTestCase(LeaseTestCase):
     """`LeaseTestCase` plus a fake Android SDK (`tests/fake_android.py`) that `ANDROID_HOME` names,
     every fake emulator killed at cleanup, and D8's poll at 0.05 s through its seam. With
@@ -1713,34 +1754,46 @@ class AndroidTestCase(LeaseTestCase):
         super().setUp()
         sdk = self.home / "Library" / "Android" / "sdk" if self.sdk_under_home else None
         self.android = FakeAndroid(self.scratch, self.ps.control, sdk)
+        self.ps.wait_for_launches()
         self.addCleanup(self.android.stop_all)
         self.given_start_poll(QUICK_START_POLL)
 
     def env(self, **variables):
         """`LeaseTestCase.env` with `ANDROID_HOME` naming the fake SDK, unless `sdk_under_home`."""
         merged = {} if self.sdk_under_home else {"ANDROID_HOME": str(self.android.sdk)}
+        merged[AVD_HOME_VARIABLE] = str(self.avd_home)
         merged.update(variables)
         return super().env(**merged)
 
     # MARK: Given
 
     def given_formats_pool(self):
-        """The Formats spec, `Example Sim 1` listed as `<1>`, and `-list-avds` printing `Example_AVD_1`."""
+        """The Formats spec, `Example Sim 1` listed as `<1>`, and `Example_AVD_1` in the AVD home."""
         self.given_spec(formats_rows())
         self.given_devices(sim(SIM_NAME, 1))
-        self.android.set_avds(AVD_1)
+        self.given_avds(AVD_1)
 
-    def given_avds(self, *lines):
-        self.android.set_avds(*lines)
+    def given_avds(self, *names):
+        """The AVD home lists exactly `names`: `<name>.ini`, a regular file, and the folder
+        `<name>.avd` for each."""
+        home = self.given_avd_home()
+        for ini in home.glob("*.ini"):
+            ini.unlink()
+        for folder in home.glob("*.avd"):
+            shutil.rmtree(str(folder))
+        for name in names:
+            (home / (name + ".ini")).write_text("avd.ini.encoding=UTF-8\n", encoding="utf-8")
+            (home / (name + ".avd")).mkdir(exist_ok=True)
+
+    def given_unreadable_avd_home(self):
+        """The AVD home exists and its entries cannot be listed (mode 000) until cleanup."""
+        home = self.given_avd_home()
+        os.chmod(str(home), 0)
+        self.addCleanup(os.chmod, str(home), 0o700)
 
     def given_start_poll(self, seconds):
         """D8's poll runs every `seconds`, not about once a second (the start-poll seam)."""
         self.seams[START_POLL_SEAM] = str(seconds)
-
-    def given_avd_list_limit(self, seconds):
-        """An `emulator -list-avds` still running after `seconds`, not 60, is given up (the
-        AVD-list-limit seam)."""
-        self.seams[AVD_LIST_LIMIT_SEAM] = str(seconds)
 
     def given_running_emulator(self, avd=AVD_1, console_port=CONSOLE_PORT, adb_server_port=ADB_SERVER_PORT):
         """A fake emulator of `avd` already running on `console_port` behind `adb_server_port`, as
@@ -1754,6 +1807,67 @@ class AndroidTestCase(LeaseTestCase):
         pid = self.given_running_emulator()
         held = android_lease(owner=owner, emulator=emulator_record(pid), clock=clock)
         return held, pid
+
+    # MARK: The AVD home and the SDK's system images (011's D3, D4, D9)
+
+    @property
+    def avd_home(self):
+        """The scratch AVD home, `<scratch>/avd-home`, which `env()` names as `ANDROID_AVD_HOME`
+        (011's D4). Not made until a test makes it."""
+        return self.scratch / "avd-home"
+
+    def avd_ini(self, name, home=None):
+        """`<home>/<name>.ini`, in the scratch AVD home unless `home` is given."""
+        return Path(self.avd_home if home is None else home) / ("%s.ini" % name)
+
+    def avd_folder(self, name, home=None):
+        """`<home>/<name>.avd`, in the scratch AVD home unless `home` is given."""
+        return Path(self.avd_home if home is None else home) / ("%s.avd" % name)
+
+    def given_avd_home(self, home=None):
+        """The AVD home made, with its parents, empty unless it was there already. Returns it."""
+        folder = Path(self.avd_home if home is None else home)
+        folder.mkdir(parents=True, exist_ok=True)
+        return folder
+
+    def given_avd_on_disk(self, name, system_image=None, home=None, config=True):
+        """An AVD laid out as Android lays one out (011's Language): `<home>/<name>.avd/config.ini`,
+        holding `image.sysdir.1=system-images/<system_image>/` when `system_image` is given and
+        `hw.sdCard=no`, and `<home>/<name>.ini` with `path=` that folder. With `config` False the
+        folder holds no `config.ini`. The home is made with its parents. Returns (the `.ini`, the
+        folder)."""
+        folder = self.avd_folder(name, home)
+        folder.mkdir(parents=True, exist_ok=True)
+        if config:
+            lines = ["avd.ini.encoding=UTF-8"]
+            if system_image is not None:
+                lines.append("image.sysdir.1=system-images/%s/" % system_image)
+            lines.append("hw.sdCard=no")
+            (folder / "config.ini").write_text("".join(line + "\n" for line in lines), encoding="utf-8")
+        ini = self.avd_ini(name, home)
+        ini.write_text("avd.ini.encoding=UTF-8\npath=%s\npath.rel=avd/%s.avd\n" % (folder, name), encoding="utf-8")
+        return ini, folder
+
+    def given_lone_avd_ini(self, name, home=None):
+        """`<home>/<name>.ini` alone, its `path=` naming a `<name>.avd` that is not there. Returns it."""
+        ini = self.avd_ini(name, home)
+        ini.parent.mkdir(parents=True, exist_ok=True)
+        ini.write_text("avd.ini.encoding=UTF-8\npath=%s\n" % self.avd_folder(name, home), encoding="utf-8")
+        return ini
+
+    def given_lone_avd_folder(self, name, home=None, system_image=SYSTEM_IMAGE):
+        """`<home>/<name>.avd/config.ini` naming `system_image`, with no `<name>.ini`. Returns the folder."""
+        folder = self.avd_folder(name, home)
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "config.ini").write_text("image.sysdir.1=system-images/%s/\n" % system_image, encoding="utf-8")
+        return folder
+
+    def given_refusing_new_files(self, directory):
+        """`directory` refuses every new file in it, a rename or link into it included, and still
+        lets a new folder be made in it and written to (a macOS access-control entry, `deny
+        add_file`), until the test ends."""
+        subprocess.run(["/bin/chmod", "+a", "everyone deny add_file", str(directory)], check=True, timeout=TIMEOUT)
+        self.addCleanup(subprocess.run, ["/bin/chmod", "-N", str(directory)], timeout=TIMEOUT)
 
     # MARK: When
 
@@ -1897,3 +2011,37 @@ class AndroidRunTestCase(AndroidTestCase):
         """The save, `emu kill` and `kill-server` calls on adb server `port` (text), in short, oldest first."""
         return calls_in_short([call for call in self.android.adb_calls()
                                if call["operation"] in STOP_OPERATIONS and call["port"] == port])
+
+
+# MARK: - The guard on Android tools
+
+# The G table's machine: this session holds `emulator-5600` behind server 5701 (slot 11, `SERIAL`
+# and `ADB_SERVER_PORT` above); another session holds `emulator-5602` behind 5702 (slot 12).
+OTHER_ANDROID_SLOT = 12
+OTHER_SERIAL = "emulator-5602"
+OTHER_ADB_SERVER_PORT = 5702
+
+
+def emulator_status_slot(slot, avd, serial, adb_server_port, owner=None, state="leased"):
+    """A `status --json` entry for an `android-emulator` slot, with the keys the guard reads beside
+    `slot`: `kind`, `state`, `device_id` (the AVD's name), `owner`, `serial` and `adb_server_port`.
+    `owner` None is a free slot, which `status` prints with no serial and no port."""
+    if owner is None:
+        return {"slot": slot, "kind": ANDROID_KIND, "state": "free", "device_id": avd, "owner": None,
+                "serial": None, "adb_server_port": None}
+    return {"slot": slot, "kind": ANDROID_KIND, "state": state, "device_id": avd, "owner": owner,
+            "serial": serial, "adb_server_port": adb_server_port}
+
+
+def simulator_status_slot(slot, n, owner=None):
+    """A `status --json` entry for an `ios-simulator` slot, `kind` written as the real `status` writes it."""
+    return dict(status_slot(slot, n, owner=owner), kind="ios-simulator")
+
+
+def g_table_slots(mine=OWNER, mine_state="leased"):
+    """The G table's `status` slots: slot 1's simulator free; slot 11, `Example_AVD_1` as
+    `emulator-5600` behind 5701, leased to `mine` in `mine_state` (None: free); slot 12,
+    `Example_AVD_2` as `emulator-5602` behind 5702, leased to `OTHER_OWNER`."""
+    return (simulator_status_slot(SIM_SLOT, 1),
+            emulator_status_slot(ANDROID_SLOT, AVD_1, SERIAL, ADB_SERVER_PORT, owner=mine, state=mine_state),
+            emulator_status_slot(OTHER_ANDROID_SLOT, AVD_2, OTHER_SERIAL, OTHER_ADB_SERVER_PORT, owner=OTHER_OWNER))

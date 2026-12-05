@@ -27,7 +27,7 @@ These are the rules for changing it.
 | `robolease/files.py` | Reading, replacing and creating the JSON files, and the one error, exit 5, for a file that cannot be read or is malformed |
 | `robolease/starter.py` | The spec `robolease-admin init` writes: rows adopted from listed devices, and the default runtime when there are none |
 | `robolease/exits.py` | The exit codes every command shares |
-| `robolease/drivers/` | One module per device kind; `ios_simulator.py` reads `xcrun simctl list -j` and runs `simctl shutdown`, `create` and `delete`; `android_emulator.py` reads `emulator -list-avds`, starts an emulator, polls it with `adb` and stops it, both tools by full path under the SDK |
+| `robolease/drivers/` | One module per device kind; `ios_simulator.py` reads `xcrun simctl list -j` and runs `simctl shutdown`, `create` and `delete`; `android_emulator.py` lists the AVDs in the AVD home, creates one from a system image, starts an emulator, polls it with `adb` and stops it, both tools by full path under the SDK |
 | `robolease/emulators.py` | Starting a granted emulator lease's device and stopping a released one's, outside the store's lock, with the lease's state written under it at each step |
 | `bin/` | Shims that run either command from a checkout with no install |
 | `adapters/claude-code/` | The Claude Code adapter, a plugin: `.claude-plugin/plugin.json`, and `hooks/hooks.json`, which runs the hook script at session start and session end, and runs the guard script before each shell command or simulator-tool call |
@@ -83,10 +83,24 @@ An `android-emulator` row names an AVD and two ports, and carries no `model`, `r
 ```
 
 `name` is 1 to 64 characters from `A-Z a-z 0-9 . _ -`, and the row's device is the AVD of that name
-when `emulator -list-avds` prints it. `console_port` is an even number from 5600 to 5682;
-`adb_server_port` is from 1024 to 65535, not 5037 and not from 5554 to 5683. Each port is on one row
-only. The tools are `emulator/emulator` and `platform-tools/adb` under `ANDROID_HOME`, else
+when `<name>.ini` is a regular file in the AVD home: `ANDROID_AVD_HOME` when set and not empty, else
+`$ANDROID_USER_HOME/avd`, else `~/.android/avd`; `ANDROID_EMULATOR_HOME` and `ANDROID_SDK_HOME` are
+not read. An AVD home that does not exist lists no AVD; one that cannot be read leaves every Android
+slot `missing`, except a reserved slot, which reads `reserved`. `console_port` is an even number from 5600
+to 5682; `adb_server_port` is from 1024 to 65535, not 5037 and not from 5554 to 5683. Each port is on
+one row only. The tools are `emulator/emulator` and `platform-tools/adb` under `ANDROID_HOME`, else
 `ANDROID_SDK_ROOT`, else `~/Library/Android/sdk`.
+
+An `android-emulator` row may also carry `system_image`, the image's folder under the SDK's
+`system-images/` as three parts joined by `/`, each 1 to 64 characters from `A-Z a-z 0-9 . _ -` and
+none `.` or `..`, such as `android-37.0/google_apis_playstore/arm64-v8a`; a row of another kind with
+it is exit 5. `robolease-admin converge --apply` creates the AVD of a row that has none from its
+`system_image`, writing `<name>.avd/config.ini` first and `<name>.ini` last; a row whose image is not
+installed, or whose image's last part is neither `arm64-v8a` nor `x86_64`, is printed as skipped, and a
+row with no `system_image` as having no AVD. Converge never
+deletes or edits an existing AVD: one whose image is not the row's is reported with its two paths,
+and a lone `<name>.ini` or `<name>.avd` in the way is exit 1. For a spec with an Android row and no
+simulator row, `status` and `converge` read no simulator listing, and `status`'s `source` is `none`.
 
 `acquire --kind android-emulator` and `run --kind android-emulator` lease Android emulators, and a
 request has one kind. An Android lease is printed with `serial` (`emulator-<console_port>`) and
@@ -95,11 +109,18 @@ request has one kind. An Android lease is printed with `serial` (`emulator-<cons
 usable, its output in `emulator-slot-<N>.log` in the state directory. Every way the lease ends stops
 the emulator, saving its snapshot first when the start had finished, so `--no-shutdown` on an Android
 lease is exit 2. A start that fails is exit 6, its own emulator killed unsaved and no lease of the
-request left; `--wait` does not retry it. A shell in a sandbox cannot start one: after exit 6
+request left; `--wait` does not retry it. Its message names the slot's log only when the emulator
+was launched, and otherwise says it was not. A shell in a sandbox cannot start one: after exit 6
 there, an agent asks a person to run the command outside the sandbox and does not retry it inside.
 An agent uses the device only through the lease's `adb_server_port` and `serial`, as
 `adb -P <adb_server_port> -s <serial>`, and never runs `adb kill-server`, `adb shell reboot -p` or
-`adb` on another serial.
+`adb` on another serial. On a machine whose `status` shows an Android slot, the Claude Code guard
+refuses an `adb` command it reads that reaches a device in any other form or names an emulator the
+session does not hold, and refuses even in that form `kill-server`, `start-server`, `reconnect`,
+`connect`, `disconnect`, `pair`, `emu kill`, `reboot` and `shell reboot`; `adb version`, `adb help`,
+`adb --version` and `adb --help` run for every session. It reads Android commands as it reads
+simulator commands, so it follows no variable from one command to the next. It is not access
+control: see the adapter README.
 
 Every verb of both commands answers `--help`: it prints the verb's usage, what the verb does and
 one entry per option on standard output, and exits 0, reading no spec, store or listing, calling no
@@ -156,8 +177,10 @@ release cut short, below.
 the maintainer. A reservation never expires, nothing reaps it, and only
 `robolease-admin unreserve --slot N` removes it. It is a claim on the slot number, not on a device:
 it stands whether the slot's device is booted, shut down, missing from the listing or shared with
-another row. With no spec, `reserve` is exit 4, and a slot the spec has no row for is exit 2. It
-reaps as `status` does before it decides. A slot already reserved is exit 0, its reservation and
+another row. With no spec, `reserve` is exit 4, and a slot the spec has no row for is exit 2.
+It reaps as `status` does before it decides, so an abandoned Android start that recorded no emulator
+stays on its slot, and `reserve` is exit 3 for it until `robolease-admin reap` or
+`robolease-admin release --force` finishes it. A slot already reserved is exit 0, its reservation and
 note left as they were. A slot with a lease on its number or on its device, held or releasing, is
 exit 3, names the lease's owner and reserves nothing; `robolease-admin release --force` takes the
 lease back first. Otherwise it stores the reservation with the time it was made and exits 0. A note
@@ -202,7 +225,10 @@ pass after its last renewal. An Android lease whose emulator may still be runnin
 `status` and `converge` leave it as it is, and the next `acquire`, `release`, `run`,
 `robolease-admin reap` or `robolease-admin release --force` stops its emulator and then removes it.
 An Android lease the run was still starting is not reaped when its pid is gone: it waits until its
-start is more than 300 seconds old.
+start is more than 300 seconds old. A start that recorded no emulator is then finished by one of
+those commands, never by `status` or `converge`: it asks the slot's adb server for the AVD on the
+lease's serial and sends `emu kill` only when that is the row's AVD, signalling no process; the slot's
+adb server is then stopped, as at the end of every lease.
 
 Without `--wait`, `run` and `acquire` exit 3 at once when too few pool devices are free. With
 `--wait SECONDS` they join a queue in the store instead and try again about once a second, until

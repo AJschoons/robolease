@@ -14,7 +14,7 @@ import signal
 import time
 import unittest
 
-from tests.fake_android import BOOT_COMPLETED, KILL_SERVER, LIST_AVDS, POLLS, START_SERVER
+from tests.fake_android import BOOT_COMPLETED, KILL_SERVER, POLLS, START_SERVER
 from tests.lease_harness import (
     ANDROID_KIND, ANDROID_LEASE_KEYS, STEP_WAIT, calls_in_short, lines_naming, reservation, slot_lines_with,
 )
@@ -204,7 +204,7 @@ class Slot14NotListed(ThreeKindTestCase):
 
     def test_exits_4__for_acquire_slot_14_when_list_avds_exits_1(self):
         """with the Android listing unknown the answer is exit 4, not 3 (D11 "With the Android listing unknown it is exit 4"; 010's D6; row 14)"""
-        self.android.set_exit(LIST_AVDS, 1)
+        self.given_unreadable_avd_home()
 
         result = self.acquire_slot(A, 14)
 

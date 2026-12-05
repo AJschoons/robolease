@@ -13,6 +13,12 @@ exits 0; for a pid the test set nothing for, or told to fail, it prints nothing 
 test may block that call for one pid until it lets it go, as `tests/fake_xcrun.py` blocks an
 operation.
 
+With `wait_for_launches` on, a call for a live pid the test set nothing for, numbered after the
+caller's and before this call's own, waits up to `LAUNCH_WAIT_SECONDS` for a start time to be set,
+or for `<pid>.unreadable` beside it: a fake emulator's wrapper writes its own start time only once
+it runs, and the tool asks for it as soon as the launch returns. Older pids, the caller's own and
+an owner's, are answered at once.
+
 It appends every call to `calls.jsonl` in the directory `FAKE_PS_DIR` names. The suites' sandbox
 may refuse the real `ps`, so `FakePs.bin_dir` goes first on `PATH`.
 """
@@ -32,6 +38,9 @@ PROCESSES = "processes"
 FAILING = "failing"
 BLOCKS = "blocks"
 BLOCK_POLL_SECONDS = 0.02
+WAIT_FOR_LAUNCHES = "wait-for-launches"
+LAUNCH_WAIT_SECONDS = 5
+UNREADABLE_SUFFIX = ".unreadable"
 ANCESTRY_OPTIONS = ["-o", "ppid=", "-o", "comm=", "-p"]
 
 
@@ -80,6 +89,8 @@ def answer(control, argv):
         return 1
     start = control / STARTS / pid
     started_at = control / STARTED_AT / pid
+    if (control / WAIT_FOR_LAUNCHES).exists():
+        wait_for_launch(control, pid, start, started_at)
     if start.exists():
         sys.stdout.write(start.read_text(encoding="utf-8") + "\n")
         return 0
@@ -92,6 +103,23 @@ def answer(control, argv):
         sys.stdout.write(default.read_text(encoding="utf-8") + "\n")
         return 0
     return 1
+
+
+def wait_for_launch(control, pid, start, started_at):
+    """Waits while `pid`, live and started since the caller, has no start time of its own and no
+    `<pid>.unreadable`; a default does not end the wait."""
+    if not (pid.isdigit() and os.getppid() < int(pid) < os.getpid()):
+        return
+    deadline = time.time() + LAUNCH_WAIT_SECONDS
+    marker = control / STARTS / (pid + UNREADABLE_SUFFIX)
+    while time.time() < deadline and not (start.exists() or started_at.exists() or marker.exists()):
+        try:
+            os.kill(int(pid), 0)
+        except PermissionError:
+            pass
+        except OSError:
+            return
+        time.sleep(BLOCK_POLL_SECONDS)
 
 
 class FakePs:
@@ -128,6 +156,10 @@ class FakePs:
         """`ps` prints `text` as the start time of every pid this test set nothing for, a
         wrapper's own pid included. Off until called."""
         (self.control / DEFAULT_START).write_text(text, encoding="utf-8")
+
+    def wait_for_launches(self):
+        """From now, a call for a live pid with no start time set waits for one to be set."""
+        (self.control / WAIT_FOR_LAUNCHES).write_text("", encoding="utf-8")
 
     def set_unreadable(self, pid):
         """`ps` prints nothing for `pid` and exits 1: its start time cannot be read."""

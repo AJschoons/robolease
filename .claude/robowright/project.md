@@ -45,6 +45,8 @@ Every `robolease-025-on-demand-lease` row of §5 verified on 2026-12-01 on a bra
 eb8863a.
 Every `robolease-026-guard-quoted-text` row of §5 verified on 2026-12-02 on a branch based at
 27c94d0.
+Every `robolease-011-android-pool-care` row of §5 verified on 2026-12-05 on a branch based at
+7e9b87b.
 
 ## 1 · Identity
 
@@ -268,6 +270,28 @@ adds its row:
 | The guard: a device named by a shell variable, and the first-need refusal's owner | `/usr/bin/python3 -m unittest tests.test_guard_refusal_words` | `robolease-026-guard-quoted-text` |
 | Session start: a start that leases nothing prints nothing, and the blocks name no `/clear` | `/usr/bin/python3 -m unittest tests.test_session_start_silent` | `robolease-026-guard-quoted-text` |
 | A walk file that cannot be loaded | `/usr/bin/python3 -m unittest tests.test_walk_file_unloadable` | `robolease-026-guard-quoted-text` |
+| An Android row's `system_image`: its form, the kinds that refuse it, and `status` as without it | `/usr/bin/python3 -m unittest tests.test_android_system_image_row` | `robolease-011-android-pool-care` |
+| `converge` for an Android row with no AVD: would create, created, the config it writes, skipped, no image | `/usr/bin/python3 -m unittest tests.test_android_converge_create` | `robolease-011-android-pool-care` |
+| `converge` never changes an existing AVD and stops at a lone `.ini` or `.avd` | `/usr/bin/python3 -m unittest tests.test_android_converge_existing` | `robolease-011-android-pool-care` |
+| An AVD create that fails leaves no `.ini`; a missing AVD home is made | `/usr/bin/python3 -m unittest tests.test_android_converge_failed` | `robolease-011-android-pool-care` |
+| `converge --check` for Android rows | `/usr/bin/python3 -m unittest tests.test_android_converge_check` | `robolease-011-android-pool-care` |
+| `converge` on an Android-only spec runs no `xcrun`; a mixed spec prints simulator lines first | `/usr/bin/python3 -m unittest tests.test_android_converge_sources` | `robolease-011-android-pool-care` |
+| The AVD home's search order | `/usr/bin/python3 -m unittest tests.test_avd_home` | `robolease-011-android-pool-care` |
+| Membership read from the AVD home's `.ini` files | `/usr/bin/python3 -m unittest tests.test_avd_home_listing` | `robolease-011-android-pool-care` |
+| The guard: `adb` in the held form, and what counts as held | `/usr/bin/python3 -m unittest tests.test_guard_android_held` | `robolease-011-android-pool-care` |
+| The guard: `adb`, `emulator` and `avdmanager` refused, and the reasons | `/usr/bin/python3 -m unittest tests.test_guard_android_refused` | `robolease-011-android-pool-care` |
+| The guard: Android reads every session runs | `/usr/bin/python3 -m unittest tests.test_guard_android_every_session` | `robolease-011-android-pool-care` |
+| The guard: Android tools with no emulator slot, and a `status` it cannot read | `/usr/bin/python3 -m unittest tests.test_guard_android_status` | `robolease-011-android-pool-care` |
+| The guard: the word test for an Android tool, and opaque text | `/usr/bin/python3 -m unittest tests.test_guard_android_words` | `robolease-011-android-pool-care` |
+| The guard: an emulator's AVD name is never a held simulator | `/usr/bin/python3 -m unittest tests.test_guard_android_simulator_ids` | `robolease-011-android-pool-care` |
+| The adapter's texts carry the Android rules | `/usr/bin/python3 -m unittest tests.test_guard_android_texts` | `robolease-011-android-pool-care` |
+| The exit-6 message names the log only when the emulator was launched | `/usr/bin/python3 -m unittest tests.test_android_exit_6_message` | `robolease-011-android-pool-care` |
+| An emulator a killed start left with no record is ended by console command, its AVD checked | `/usr/bin/python3 -m unittest tests.test_android_unrecorded_emulator` | `robolease-011-android-pool-care` |
+| `status` for an Android-only spec reads no simulator listing | `/usr/bin/python3 -m unittest tests.test_android_only_status` | `robolease-011-android-pool-care` |
+| `status` with simulator rows as at the base | `/usr/bin/python3 -m unittest tests.test_android_status_as_at_base` | `robolease-011-android-pool-care` |
+| `rules` and `AGENTS.md` carry the Android pool's row key, converge and the `adb` form | `/usr/bin/python3 -m unittest tests.test_android_pool_care_texts` | `robolease-011-android-pool-care` |
+| No command lists AVDs by process | `/usr/bin/python3 -m unittest tests.test_android_no_avd_list` | `robolease-011-android-pool-care` |
+| An AVD home that cannot be read reaps nothing as vanished | `/usr/bin/python3 -m unittest tests.test_android_unreadable_avd_home` | `robolease-011-android-pool-care` |
 | Personal-details check, whole tree | `/usr/bin/python3 tools/check_personal_details.py`; the runner also runs it with `--commits main..HEAD` | `robolease-000-bootstrap` |
 
 - **Verdict lines**: `Ran N tests in …` then `OK`, or `FAILED (failures=F, errors=E)`; exit code

@@ -39,14 +39,37 @@ RUNTIME_VARIABLE = "ROBOLEASE_RUNTIME"
 NUL = "\0"
 LEASED = "leased"
 PHYSICAL_KIND = "ios-device"
+ANDROID_KIND = "android-emulator"
 
 # The same forms as the session-start hook's: only text inside them reaches a reason.
 DEVICE_ID_FORM = re.compile(r"[A-Za-z0-9-]{1,64}")
 OWNER_FORM = re.compile(r"[A-Za-z0-9._:-]{1,128}")
 SIMULATOR_ID_SHAPE = re.compile(r"[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}")
 ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
+# A row's console port is even, from 5600 to 5682; its adb server port is from 1024 to 65535,
+# not 5037 and not from 5554 to 5683.
+SERIAL_FORM = re.compile(r"emulator-(56[0-7][02468]|568[02])")
+SERVER_PORT_RANGE = range(1024, 65536)
+RESERVED_SERVER_PORTS = range(5554, 5684)
+DEFAULT_SERVER_PORT = 5037
 
 JUDGED_TOOL_WORDS = ("simctl", "devicectl", "xcodebuild", "simulator", "robolease-admin")
+# Where a word whose last path part is an Android tool can start: not after a letter, digit or `_`.
+ANDROID_TOOL_NAME = re.compile(r"(?<![a-z0-9_])(?:adb|emulator|avdmanager)")
+# A word as it runs on from where a name starts, and a serial's shape, as `adb devices` prints it.
+WORD_RUN = re.compile(r"[^\s'\"`;|&()<>]*")
+SERIAL_WORD = re.compile(r"emulator-[0-9]+")
+ADB = "adb"
+EMULATOR = "emulator"
+AVDMANAGER = "avdmanager"
+ADB_READS = ("version", "help", "--version", "--help")
+ADB_SERVER_OPTION = "-P"
+ADB_SERIAL_OPTION = "-s"
+# Subcommands that end or re-point what the lease owns; `emu` and `shell` only with the next word.
+ADB_LIFE_SUBCOMMANDS = ("kill-server", "start-server", "reconnect", "connect", "disconnect", "pair", "reboot")
+ADB_LIFE_PAIRS = (("emu", "kill"), ("shell", "reboot"))
+EMULATOR_READS = ("-list-avds", "-version", "-help")
+AVDMANAGER_POOL_VERBS = ("create", "delete", "move")
 DEVICE_VARIABLE_WORDS = ("$ROBOLEASE_DEVICE_ID", "${ROBOLEASE_DEVICE_ID}")
 OPAQUE_MARKS = ("$(", "`", "<<", "$'", '$"')
 SEPARATOR_CHARACTERS = "();|&\n"
@@ -112,6 +135,22 @@ DEVICECTL_DEVICE_RULE = "an `xcrun devicectl device` command must name a physica
 once, as `--device <id>`, and carry no other single-dash word holding `d`, since `devicectl` may read it as `-d`."
 DEVICECTL_OTHER = "`xcrun devicectl` runs only `list`, `help`, `device info` and `device` commands aimed at \
 a physical device this session holds, with no option before the subcommand."
+ADB_FORM = "an `adb` command must write `-P <port> -s <serial>` before its subcommand, naming the server \
+port and serial of an emulator this session holds, and no other option there; the guard reads no \
+`ANDROID_SERIAL` or `ANDROID_ADB_SERVER_PORT`."
+ADB_LIFE = "`adb` kill-server, start-server, reconnect, connect, disconnect, pair, emu kill, reboot and \
+shell reboot end or re-point the emulator, and the lease owns the emulator's life."
+EMULATOR_START = "`emulator` runs only `-list-avds`, `-version` and `-help`: starting an emulator is \
+RoboLease's, with `robolease acquire --kind android-emulator`."
+AVDMANAGER_POOL = "`avdmanager` create, delete and move change the AVDs the pool is made of, and are the \
+maintainer's."
+# The rules that mean "aimed at an emulator, but not a held one": their reason names the emulators held.
+ANDROID_OPAQUE = "`adb`, `emulator` and `avdmanager` named in a command run through a wrapper with an \
+option, `eval`, `bash`, `sh`, `zsh` or `xargs`, or in text the guard cannot read, are not judged, so they are \
+refused; write `adb` out as `adb -P <port> -s <serial>`, and leave starting an emulator to RoboLease."
+EMULATOR_RULES = (ADB_FORM, ANDROID_OPAQUE)
+# The Android rules that refuse whatever the session holds: their reason names nothing held.
+ANDROID_POOL_RULES = (ADB_LIFE, EMULATOR_START, AVDMANAGER_POOL)
 # The rules that mean "aimed at a simulator, but not a held one": only these lease at first need.
 SIMULATOR_RULES = (SIMCTL_DEVICE, XCODEBUILD_DESTINATION, XCODEBUILD_TEST, TOOL_INPUT)
 
@@ -134,6 +173,13 @@ VARIABLE_UNREAD = " The guard does not read shell variables: write the device id
 VARIABLE_RULES = (SIMCTL_DEVICE, XCODEBUILD_DESTINATION, DEVICECTL_DEVICE_RULE)
 NONE_TO_LEASE = " The pool had no simulator to lease to this session: use no simulator, and tell the person \
 that none could be leased."
+HELD_EMULATOR_ONE = " This session holds the emulator reached as `%s`: start each `adb` command with that."
+HELD_EMULATOR_SEVERAL = " This session holds the emulators reached as %s: start each `adb` command with one of \
+those."
+EMULATOR_HELD_FORM = "adb -P %d -s %s"
+HELD_NO_EMULATOR = " This session holds no emulator: `robolease acquire --kind android-emulator --owner %s` \
+leases and starts one, which a sandboxed shell cannot do: ask the person to run it outside the sandbox."
+HELD_NO_EMULATOR_UNNAMED = " This session holds no emulator it can name."
 RULES = " `robolease rules` prints the rules."
 FAILED = "RoboLease refused this command: its guard failed while reading it." + RULES
 
@@ -176,6 +222,12 @@ def deny(reason):
 
 
 def names_a_judged_tool(command):
+    return names_ios_tool(command) or ANDROID_TOOL_NAME.search(command.lower()) is not None
+
+
+def names_ios_tool(command):
+    """Whether the text holds a simulator or device tool's word: the rules for those tools judge
+    nothing else, so an Android name alone never brings them in."""
     lowered = command.lower()
     return any(word in lowered for word in JUDGED_TOOL_WORDS)
 
@@ -213,10 +265,10 @@ def judge(rule_for, payload, variable_for):
     if rule is None:
         return None
     owner = owner_of(payload)
-    if held is None or not may_lease_for(rule, held):
+    if held is None or owner is None or not may_lease_for(rule, held):
         held = NOTHING_HELD if held is None else held
         return reason_for(rule, held, owner, variable_for is not None and variable_for(held))
-    return first_need_reason(rule, rule_for, owner, payload)
+    return first_need_reason(rule, rule_for, owner, payload, held)
 
 
 def may_lease_for(rule, held):
@@ -226,9 +278,10 @@ def may_lease_for(rule, held):
             and os.environ.get(AUTO_VARIABLE, "").lower() != AUTO_OFF)
 
 
-def first_need_reason(rule, rule_for, owner, payload):
-    """Leases a simulator to `owner` and returns the reason to refuse the command holding it, or
-    None to allow it; when nothing was leased, the reason for a session that holds nothing."""
+def first_need_reason(rule, rule_for, owner, payload, held):
+    """Leases a simulator to `owner`, who holds `held`, and returns the reason to refuse the command
+    holding it too, or None to allow it; when nothing was leased, the reason for a session that holds
+    nothing."""
     status, printed = run_acquire(owner, folder_of(payload))
     if status == EXHAUSTED:
         return REFUSED % rule + NONE_TO_LEASE + RULES
@@ -236,7 +289,7 @@ def first_need_reason(rule, rule_for, owner, payload):
     if device is None:
         return reason_for(rule, NOTHING_HELD, owner, False)
     # The device variable stands for nothing here: the agent's shell never received the new id.
-    rule = rule_for(Held((device,), (), False))
+    rule = rule_for(Held((device,), (), False, held.emulators, held.android))
     return None if rule is None else REFUSED % rule + LEASED_NOW % (device, owner, device) + RULES
 
 
@@ -285,6 +338,10 @@ def leased_device_id(printed):
 def reason_for(rule, held, owner, is_variable):
     """The refusal by `rule` for a session holding `held`; with `is_variable`, and a device held,
     it says the guard does not read the shell variable the command names its device by."""
+    if rule in EMULATOR_RULES:
+        return REFUSED % rule + emulators_held(held.emulators, owner) + RULES
+    if rule in ANDROID_POOL_RULES:
+        return REFUSED % rule + RULES
     if held.simulators or held.physical:
         instead = (simulators_held(held.simulators) + physical_held(held.physical)
                    + (VARIABLE_UNREAD if is_variable else ""))
@@ -311,6 +368,18 @@ def physical_held(ids):
     return ""
 
 
+def emulators_held(emulators, owner):
+    """Each held emulator as `adb -P <port> -s <serial>`, or, holding none, how to lease one."""
+    forms = [EMULATOR_HELD_FORM % emulator for emulator in emulators]
+    if len(forms) == 1:
+        return HELD_EMULATOR_ONE % forms[0]
+    if forms:
+        return HELD_EMULATOR_SEVERAL % ", ".join("`%s`" % form for form in forms)
+    if owner is not None:
+        return HELD_NO_EMULATOR % owner
+    return HELD_NO_EMULATOR_UNNAMED
+
+
 # MARK: - What the session holds
 
 def owner_of(payload):
@@ -323,20 +392,19 @@ def is_in_form(value, form):
 
 
 # `variable`: whether the device variable stands for a held simulator: so for what `status` shows,
-# not for a lease the guard has just taken, whose id no shell has received.
-Held = namedtuple("Held", "simulators physical variable")
-NOTHING_HELD = Held((), (), True)
+# not for a lease the guard has just taken, whose id no shell has received. `emulators`: (server
+# port, serial) pairs. `android`: whether the Android tools are judged at all.
+Held = namedtuple("Held", "simulators physical variable emulators android")
+NOTHING_HELD = Held((), (), True, (), True)
 
 
 def held_ids(payload):
-    """NO_POOL when `robolease status` exits 4; else the device ids, in their form, of the slots it
-    shows leased to the payload's session, sorted, physical devices apart from simulators; a slot
-    with no `kind` is a simulator. None when it cannot say."""
+    """NO_POOL when `robolease status` exits 4; else the `Held` the payload's session has there, a
+    slot with no `kind` counted as a simulator's; None when it cannot say."""
     status, printed = run_status()
     if status == NO_POOL:
         return NO_POOL
-    owner = owner_of(payload)
-    if status != 0 or owner is None:
+    if status != 0:
         return None
     try:
         report = json.loads(printed)
@@ -345,11 +413,26 @@ def held_ids(payload):
     slots = report.get("slots") if isinstance(report, dict) else None
     if not isinstance(slots, list):
         return None
-    leased = [slot for slot in slots
-              if isinstance(slot, dict) and slot.get("owner") == owner and slot.get("state") == LEASED
-              and is_in_form(slot.get("device_id"), DEVICE_ID_FORM)]
-    return Held(tuple(sorted({slot["device_id"] for slot in leased if slot.get("kind") != PHYSICAL_KIND})),
-                tuple(sorted({slot["device_id"] for slot in leased if slot.get("kind") == PHYSICAL_KIND})), True)
+    slots = [slot for slot in slots if isinstance(slot, dict)]
+    owner = owner_of(payload)
+    has_android = any(slot.get("kind") == ANDROID_KIND for slot in slots)
+    if owner is None:
+        return Held((), (), True, (), has_android)
+    leased = [slot for slot in slots if slot.get("owner") == owner and slot.get("state") == LEASED]
+    devices = [slot for slot in leased if is_in_form(slot.get("device_id"), DEVICE_ID_FORM)]
+    return Held(tuple(sorted({slot["device_id"] for slot in devices
+                              if slot.get("kind") not in (PHYSICAL_KIND, ANDROID_KIND)})),
+                tuple(sorted({slot["device_id"] for slot in devices if slot.get("kind") == PHYSICAL_KIND})), True,
+                tuple(sorted({(slot["adb_server_port"], slot["serial"]) for slot in leased
+                              if slot.get("kind") == ANDROID_KIND and is_held_emulator(slot)})),
+                has_android)
+
+
+def is_held_emulator(slot):
+    """Whether an emulator slot's serial and server port are in the forms a row gives them."""
+    port = slot.get("adb_server_port")
+    return (is_in_form(slot.get("serial"), SERIAL_FORM) and isinstance(port, int) and not isinstance(port, bool)
+            and port in SERVER_PORT_RANGE and port not in RESERVED_SERVER_PORTS and port != DEFAULT_SERVER_PORT)
 
 
 def run_status():
@@ -389,16 +472,21 @@ def refusal(command, held):
     An unreadable command's segment is None. A command the exception holds for is judged with each
     pattern word written `x`, but only when its text names a tool: the exception must never refuse
     a command the guard allows without it."""
+    is_ios_judged = names_ios_tool(command)
     replaced = replaced_command(command)
-    if replaced is not None and mentions_judged_tool(command.replace(CONTINUATION, "")):
+    is_named = mentions_judged_tool(command.replace(CONTINUATION, ""), is_ios_judged, held.android)
+    if replaced is not None and is_named:
         command = replaced
     rest = without_data_body(command)
     text = (command if rest is None else rest).replace("\\\n", "")
     words = readable_words(text)
     if words is None:
-        return (OPAQUE, None) if mentions_judged_tool(text) else (None, None)
+        if mentions_judged_tool(text, is_ios_judged, False):
+            return OPAQUE, None
+        return (ANDROID_OPAQUE, None) if held.android and names_android_word(text) else (None, None)
     for segment in segments(words):
-        rule = segment_rule(segment, held) or segment_rule(before_comment(segment), held)
+        rule = (segment_rule(segment, held, is_ios_judged)
+                or segment_rule(before_comment(segment), held, is_ios_judged))
         if rule is not None:
             return rule, segment
     return None, None
@@ -690,29 +778,81 @@ def is_punctuation(word):
     return all(c in PUNCTUATION_CHARACTERS for c in word)
 
 
-def mentions_judged_tool(text):
+def mentions_judged_tool(text, ios, android):
+    """Whether `text` names a tool the guard judges; the simulator and device tools only when
+    `ios`, the Android tools only when `android`."""
     lowered = text.lower()
-    return ("simctl" in lowered or "devicectl" in lowered or "robolease-admin" in lowered
-            or ("xcodebuild" in lowered and ("-destination" in lowered or "test" in lowered))
-            or (any(killer in lowered for killer in KILLERS) and "simulator" in lowered))
+    return ((ios and ("simctl" in lowered or "devicectl" in lowered or "robolease-admin" in lowered
+                      or ("xcodebuild" in lowered and ("-destination" in lowered or "test" in lowered))
+                      or (any(killer in lowered for killer in KILLERS) and "simulator" in lowered)))
+            or (android and names_android_word(text)))
+
+
+def names_android_word(text):
+    """Whether `text` holds a word starting `adb`, `emulator` or `avdmanager`, a serial
+    `emulator-<digits>` aside: the Android counterpart of the substring the simulator rules look for."""
+    lowered = text.lower()
+    return any(not SERIAL_WORD.fullmatch(WORD_RUN.match(lowered, match.start()).group())
+               for match in ANDROID_TOOL_NAME.finditer(lowered))
 
 
 def command_name(word):
     return os.path.basename(word).lower()
 
 
-def segment_rule(words, held):
-    """The rule that refuses one segment, or None."""
+def segment_rule(words, held, is_ios_judged):
+    """The rule that refuses one segment, or None: the Android rules when `held.android`, and the
+    simulator and device rules only when `is_ios_judged`."""
+    rule = android_segment_rule(words, held) if held.android else None
+    if rule is not None or not is_ios_judged:
+        return rule
+    return ios_segment_rule(words, held)
+
+
+# Where `command_word` finds the segment's command unread: past a wrapper given an option, or run by
+# `eval`, a shell or `xargs`.
+UNREAD = -1
+
+
+def command_word(words):
+    """The index of a segment's command word past assignments and wrappers; UNREAD when the guard
+    does not read the command; None when the segment has none."""
     index = 0
     while index < len(words) and (ASSIGNMENT.match(words[index]) or command_name(words[index]) in WRAPPERS):
         if command_name(words[index]) in WRAPPERS and index + 1 < len(words) and words[index + 1].startswith("-"):
-            return opaque_rule(words)
+            return UNREAD
         index += 1
     if index == len(words):
         return None
+    return UNREAD if command_name(words[index]) in OPAQUE_COMMANDS else index
+
+
+def android_segment_rule(words, held):
+    """The Android rule that refuses one segment, or None. The command word is found as the
+    simulator rules find theirs; an unread segment is refused when it names an Android tool."""
+    index = command_word(words)
+    if index is None:
+        return None
+    if index == UNREAD:
+        return ANDROID_OPAQUE if names_android_word(" ".join(words)) else None
     name, rest = command_name(words[index]), words[index + 1:]
-    if name in OPAQUE_COMMANDS:
+    if name == ADB:
+        return adb_rule(rest, held.emulators)
+    if name == EMULATOR:
+        return emulator_rule(rest)
+    if name == AVDMANAGER:
+        return avdmanager_rule(rest)
+    return None
+
+
+def ios_segment_rule(words, held):
+    """The simulator and device rule that refuses one segment, or None."""
+    index = command_word(words)
+    if index is None:
+        return None
+    if index == UNREAD:
         return opaque_rule(words)
+    name, rest = command_name(words[index]), words[index + 1:]
     if name == "simctl":
         return simctl_rule(rest, held.simulators, held.variable)
     if name == "devicectl":
@@ -727,7 +867,41 @@ def segment_rule(words, held):
 
 
 def opaque_rule(words):
-    return OPAQUE if mentions_judged_tool(" ".join(words)) else None
+    return OPAQUE if mentions_judged_tool(" ".join(words), True, False) else None
+
+
+def adb_rule(rest, emulators):
+    """Reads run for any session; any other command only as `-P <port> -s <serial> <subcommand>`,
+    each option once and in either order, naming one held emulator, and not ending or re-pointing it."""
+    if rest and rest[0].lower() in ADB_READS:
+        return None
+    options = {}
+    index = 0
+    while index < len(rest) and rest[index].startswith("-"):
+        option = rest[index]
+        if option not in (ADB_SERVER_OPTION, ADB_SERIAL_OPTION) or option in options or index + 1 == len(rest):
+            return ADB_FORM
+        options[option] = rest[index + 1]
+        index += 2
+    if index == len(rest) or len(options) != 2:
+        return ADB_FORM
+    if not any(options[ADB_SERVER_OPTION] == str(port) and options[ADB_SERIAL_OPTION] == serial
+               for port, serial in emulators):
+        return ADB_FORM
+    subcommand = [word.lower() for word in rest[index:index + 2]]
+    if subcommand[0] in ADB_LIFE_SUBCOMMANDS or tuple(subcommand) in ADB_LIFE_PAIRS:
+        return ADB_LIFE
+    return None
+
+
+def emulator_rule(rest):
+    if len(rest) == 1 and rest[0].lower() in EMULATOR_READS:
+        return None
+    return EMULATOR_START
+
+
+def avdmanager_rule(rest):
+    return AVDMANAGER_POOL if any(word.lower() in AVDMANAGER_POOL_VERBS for word in rest) else None
 
 
 def simctl_rule(rest, held, variable):

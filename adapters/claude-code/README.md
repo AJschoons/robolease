@@ -143,9 +143,36 @@ session does not hold. It refuses:
 - `xcodebuild` with a `-destination` that is not `id=` a held device, a `generic/` destination or
   the Mac; and `xcodebuild test` with no `-destination`. A plain `xcodebuild build` runs.
 - `killall` or `pkill` of a process named for the simulator, and `robolease-admin`.
-- Text it cannot read, such as `$(…)`, `eval` or `bash -c`, when it names one of these tools. A
-  here-document that names one is refused too when its body could run, or when the guard cannot
-  tell where the body ends.
+- `adb` unless it is written `adb -P <port> -s <serial> <subcommand> …`, with `-P` and `-s` before
+  the subcommand, each once, in either order and with no other option there, naming the adb server
+  port and serial of one emulator the session holds; and, in that form, `kill-server`,
+  `start-server`, `reconnect`, `connect`, `disconnect`, `pair`, `emu kill`, `reboot` and
+  `shell reboot`, since the lease owns the emulator's life. A bare `adb devices` is refused: it
+  starts the default adb server. `adb version`, `adb help`, `adb --version` and `adb --help` run
+  whatever the session holds. A held emulator is one `status` shows leased to the session; one still
+  `starting` is not held yet. `ANDROID_SERIAL` and `ANDROID_ADB_SERVER_PORT` written before the
+  command count for nothing.
+- `emulator` with anything but `-list-avds`, `-version` or `-help` alone, since starting one is
+  RoboLease's.
+- `avdmanager` with `create`, `delete` or `move` as any of its words.
+
+The last three apply only on a machine whose `robolease status` shows an Android emulator slot; on
+one with none, `adb`, `emulator` and `avdmanager` run as written, in any form.
+
+On such a machine, a command that names one of these tools is read as a simulator command is: one
+run through a wrapper given an option, such as `sudo -u nobody`, `env -i` or `env -`, or by `eval`,
+`bash`, `sh`, `zsh` or `xargs`, is refused, even in the form above, and so is `command -v adb`.
+
+The guard also refuses text it cannot read, such as `$(…)`, a backquote, a here-string, `$'…'`,
+`eval` or `bash -c`, when it names one of these tools. For the Android tools, on such a machine or
+when `status` cannot be read, a command run in one of the ways above is refused when its own words
+hold a word starting `adb`, `emulator` or `avdmanager` (an assignment's value included, a serial such
+as `emulator-5600` aside), and text the guard cannot read at all is refused when any of it does.
+Other commands on the same line do not count, and the guard follows no variable from one command
+to the next. So `echo $(date) adb`, `sudo -u nobody grep adb notes.md` and
+`sh -c 'grep adb notes'` are refused, and `adb -P 5701 -s emulator-5600 shell getprop && bash
+scripts/check.sh` runs. A here-document that names one of the simulator tools is refused too when
+its body could run, or when the guard cannot tell where the body ends.
 
 A here-document whose body `cat` or `tee` only writes, to a file or the terminal, is not refused
 for what the body names. Each of these is needed, and the guard checks more:
@@ -191,6 +218,12 @@ refuses the line. `robolease` itself runs, `robolease run -- <command>` included
 text the guard cannot read. For the desktop app's simulator tool, a call whose `udid` is a held
 simulator runs, and a call naming any other `udid` or a `device` is refused.
 
+In text the guard reads, an Android tool is a command whose command word, after any `NAME=value`
+assignments and the wrappers `xcrun`, `env`, `command`, `exec`, `time`, `nohup` and `sudo` given no
+option, is `adb`, `emulator` or `avdmanager`, in any letter case, written alone or as the last part
+of a path, as the simulator tools are found. The name inside a longer word, or as another command's
+argument, as in `echo emulator-5600` or `grep -nE 'emulator|adb' notes.md`, is not one.
+
 The refusal says why, and names the device the session holds, or the `acquire` line when it
 holds none and the guard did not lease one; a refusal because the guard itself failed says only
 that. The guard learns what the session holds from `robolease status --json`. When `status` exits
@@ -198,8 +231,16 @@ that. The guard learns what the session holds from `robolease status --json`. Wh
 When it cannot read what the session holds, because `robolease` is missing, fails or takes more than
 10 seconds, it refuses every command that touches a device, and leases nothing.
 
-**Leasing at first need.** When the session holds no device of any kind, its session id is 1 to 128
-of `A-Z a-z 0-9 . _ : -`, `ROBOLEASE_AUTO` is not `off`, and a command is refused for being aimed
+A refusal of an `adb` command not aimed at a held emulator, or of an Android tool run through a form
+the guard does not judge or in text it cannot read, names each emulator the session holds as
+`adb -P <port> -s <serial>`, or, when it holds none, `robolease acquire --kind android-emulator
+--owner <session id>`, which leases and starts one. A refusal of `kill-server`, `reboot` and the
+like, of an `emulator` start, or of `avdmanager`, names no emulator. The guard never leases an
+emulator, and a sandboxed shell cannot start one: run that line outside the sandbox, or ask the
+person to.
+
+**Leasing at first need.** When the session holds no simulator or physical device, its session id
+is 1 to 128 of `A-Z a-z 0-9 . _ : -`, `ROBOLEASE_AUTO` is not `off`, and a command is refused for being aimed
 at a simulator (`xcrun simctl` naming no held simulator, an `xcodebuild` destination or
 `xcodebuild test` with none, or the simulator tool), the guard runs `robolease acquire --owner <session id> --cwd <folder>`, with `--owner-pid` when it finds
 the session's process and `--runtime` from `ROBOLEASE_RUNTIME`, and waits at most 20 seconds for it.
