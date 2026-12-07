@@ -73,15 +73,16 @@ def resolve(rows, devices):
 
 
 def resolve_hardware(rows, devices, unreachable, absent):
-    """One slot per row that names its device by UDID, matching the usable device whose UDID is the
-    row's, letter case aside. `devices` is None when the listing could not be read: every slot then
-    carries `unreachable`; a row no listed device carries has `absent`."""
+    """One slot per row that names its device by a hardware identifier, matching the usable device
+    whose identifier is the row's: a UDID letter case aside, a serial exactly. `devices` is None
+    when the listing could not be read: every slot then carries `unreachable`; a row no listed
+    device carries has `absent`."""
     slots = []
     for row in rows:
         if devices is None:
             slots.append(Slot(row, [], False, None, unreachable))
             continue
-        found = [device for device in devices if device.device_id.lower() == row.udid.lower()]
+        found = [device for device in devices if is_its_device(row, device)]
         if not found:
             slots.append(Slot(row, [], False, None, absent))
         elif found[0].available:
@@ -91,9 +92,20 @@ def resolve_hardware(rows, devices, unreachable, absent):
     return slots
 
 
+def is_its_device(row, device):
+    if row.udid is not None:
+        return device.device_id.lower() == row.udid.lower()
+    return device.device_id == row.serial
+
+
 def is_hardware(row):
-    """Whether the row names a physical device by its UDID, which no listing creates or retires."""
-    return row.udid is not None
+    """Whether the row names a physical device by its UDID or serial, which no listing creates or
+    retires."""
+    return row.udid is not None or row.serial is not None
+
+
+def hardware_id(row):
+    return row.udid if row.udid is not None else row.serial
 
 
 def of_kind(slots, kind):
@@ -523,7 +535,8 @@ def is_same_grant(lease, other):
 
 def new_lease(slot, owner, evidence, cwd, now):
     """A held lease; for a row with a console port, a starting one that records the port's serial
-    and the row's adb server, its emulator not yet started."""
+    and the row's adb server, its emulator not yet started; for a row with a serial, a held one that
+    records the serial and the default adb server."""
     lease = {
         "schema": LEASE_SCHEMA,
         "slot": slot.row.slot,
@@ -542,6 +555,8 @@ def new_lease(slot, owner, evidence, cwd, now):
     if slot.row.console_port is not None:
         lease.update(state=STARTING, starting_at=now, serial="emulator-%d" % slot.row.console_port,
                      adb_server_port=slot.row.adb_server_port, emulator=None)
+    if slot.row.serial is not None:
+        lease.update(serial=slot.row.serial, adb_server_port=slot.row.adb_server_port)
     return lease
 
 
@@ -594,7 +609,7 @@ def slot_entry(slot, leases, is_gone):
 
 def hardware_entry(slot, state, lease):
     """A hardware slot's `status --json` entry: the simulator's keys, those it has no value for
-    null, and `reason`."""
+    null, and `reason`; `serial` and `adb_server_port` while a lease that records them holds it."""
     return {
         "slot": slot.row.slot,
         "kind": slot.row.kind,
@@ -603,13 +618,13 @@ def hardware_entry(slot, state, lease):
         "runtime": None,
         "state": state,
         "reason": None if slot.matches else slot.reason,
-        "device_id": slot.row.udid if slot.listed_id is None else slot.listed_id,
+        "device_id": hardware_id(slot.row) if slot.listed_id is None else slot.listed_id,
         "booted": None,
         "owner": None if lease is None else lease["owner"],
         "folder": None if lease is None else folder_of(lease["cwd"]),
         "evidence": None if lease is None else lease["evidence"],
         "note": None if slot.reservation is None else slot.reservation["note"],
         "reserved_at": None if slot.reservation is None else slot.reservation["reserved_at"],
-        "serial": None,
-        "adb_server_port": None,
+        "serial": None if lease is None else lease.get("serial"),
+        "adb_server_port": None if lease is None else lease.get("adb_server_port"),
     }

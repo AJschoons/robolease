@@ -67,9 +67,9 @@ For example:
 
 A listed device belongs to the pool only when it is available and its name, its model and its
 runtime each equal a row's `name`, `model` and `runtime`. Every row needs `kind`; this file describes
-`ios-simulator` and `android-emulator` rows. `slot` is a positive integer, unique in the file. A
-row's `name` is unique in the file too, compared exactly, case included; a spec in which two rows
-carry one name is exit 5 from every command that reads it.
+`ios-simulator`, `android-emulator` and `android-device` rows. `slot` is a positive integer, unique
+in the file. A row's `name` is unique in the file too, compared exactly, case included; a spec in
+which two rows carry one name is exit 5 from every command that reads it.
 
 A row may also carry `runtime_id`, a runtime's identifier such as
 `com.apple.CoreSimulator.SimRuntime.iOS-27-2`; then a device matches it only on that runtime,
@@ -121,6 +121,25 @@ session does not hold, and refuses even in that form `kill-server`, `start-serve
 `adb --version` and `adb --help` run for every session. It reads Android commands as it reads
 simulator commands, so it follows no variable from one command to the next. It is not access
 control: see the adapter README.
+
+An `android-device` row declares a physical Android phone or tablet by its serial, and carries no
+`udid`, `model`, `runtime`, `runtime_id`, `on_request`, `console_port`, `adb_server_port` or
+`system_image`:
+
+```json
+{"slot": 30, "kind": "android-device", "name": "Example Phone", "serial": "EXAMPLE0SERIAL1"}
+```
+
+`serial` is 1 to 64 characters from `A-Z a-z 0-9`, on one row only, compared exactly, case
+included. Only `acquire` and `run` given `--kind android-device`, and `acquire --slot N` and
+`run --slot N`, lease one; a bare request, `--kind android-emulator` and a session's start never do. The lease carries
+`serial` and `adb_server_port`, which is 5037, and an agent reaches the device only as
+`adb -P <adb_server_port> -s <serial>`. Ending the lease, however it ends, does nothing to the phone
+or to the adb server, so what a holder installed or started stays until it removes it. The phone is
+on the machine's default adb server, on port 5037, read over a socket with `host:devices-l`;
+RoboLease never starts, stops or restarts it, and an agent never runs `adb kill-server` or
+`adb start-server`. With that server unreadable, a request of the kind is exit 4, and the agent
+tells the person, who starts it outside a sandbox.
 
 Every verb of both commands answers `--help`: it prints the verb's usage, what the verb does and
 one entry per option on standard output, and exits 0, reading no spec, store or listing, calling no

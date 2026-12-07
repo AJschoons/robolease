@@ -9,7 +9,7 @@ import sys
 import time
 
 from robolease import _entry, broker, emulators, exits, files, listing, liveness, runner, spec, store
-from robolease.drivers import android_emulator, ios_device, ios_simulator
+from robolease.drivers import android_device, android_emulator, ios_device, ios_simulator
 
 PROG = "robolease"
 VERB_WORDS = (
@@ -50,7 +50,7 @@ Using an Android emulator
 
 Leasing a slot by its number
   robolease acquire --slot <N> --owner <owner> leases slot N alone, of any kind: a simulator, a
-  physical device or an Android emulator, which it starts. robolease run --slot <N> -- <command>
+  physical device, an Android phone or an Android emulator, which it starts. robolease run --slot <N> -- <command>
   runs a command with it. --slot is not taken with --runtime.
   A slot the pool marks on request, a simulator's or an Android emulator's, is leased only by
   --slot: a bare acquire, a bare run and a session's start never get one.
@@ -86,16 +86,30 @@ Physical devices
   project with a package dependency (on one Mac, with Xcode 27.2). There robolease reports the
   device service unreachable.
 
+Physical Android devices
+  A pool may also hold physical Android phones and tablets, each declared by its serial. One is
+  leased only when asked for: robolease acquire --kind android-device --owner <owner> leases a
+  free one, and robolease acquire --slot <N> --owner <owner> leases slot N; run takes the same
+  two options. A bare acquire, a bare run, --kind android-emulator and a session's start never
+  lease one. The lease carries the device's serial and adb_server_port, which is 5037; reach the
+  device only as adb -P <adb_server_port> -s <serial>.
+  The lease is what keeps two agents off one phone. Giving it back leaves the phone as it is:
+  what you installed or started on it stays until you remove it.
+  The phone is on this machine's default adb server, on port 5037, which robolease never starts
+  or stops: never run adb kill-server or adb start-server. Never pair, connect or disconnect a
+  phone, switch it to usb or tcpip, or reboot it into another mode.
+
 Looking
   robolease status shows every slot in the pool and who holds it.
 
 When acquire or run exits non-zero
-  Exit 3: no pool device can be leased for the request now. For a physical device it lists
-  the slots it considered, with who holds each or why it is unavailable. Use no device you do
-  not hold, and tell the person.
+  Exit 3: no pool device can be leased for the request now. For a physical device, iOS or
+  Android, it lists the slots it considered, with who holds each or why it is unavailable. Use no
+  device you do not hold, and tell the person.
   Exit 4: this machine has no pool spec, or none of its devices is listed, or a request for a
-  physical device finds no physical device in the spec or could not reach the device service.
-  Use no device you do not hold, and tell the person.
+  physical device finds no physical device in the spec or could not reach the device service,
+  or a request for an Android phone finds none in the spec or could not read the adb server on
+  port 5037. Use no device you do not hold, and tell the person.
   Exit 6: the emulator did not start, and no lease is left. A sandboxed shell cannot start
   one: ask the person to run the command outside the sandbox, and do not retry it there.
 
@@ -120,6 +134,8 @@ START_LIMIT_SEAM = "_ROBOLEASE_START_TIMEOUT"
 STOP_LIMIT_SEAM = "_ROBOLEASE_STOP_TIMEOUT"
 STOP_EXIT_WAIT_SEAM = "_ROBOLEASE_STOP_EXIT_WAIT"
 ADB_LIMIT_SEAM = "_ROBOLEASE_ADB_TIMEOUT"
+ADB_SERVER_PORT_SEAM = "_ROBOLEASE_ADB_SERVER_PORT"
+ADB_LIST_TIMEOUT_SEAM = "_ROBOLEASE_ADB_LIST_TIMEOUT"
 START_ABANDONED_AGE_SEAM = "_ROBOLEASE_START_ABANDONED_AGE"
 CONVERGE_COMMAND = "robolease-admin converge"
 VERBS = tuple(verb for verb, _ in VERB_WORDS)
@@ -134,9 +150,17 @@ SERIALS_VARIABLE = "ROBOLEASE_SERIALS"
 ADB_SERVER_PORTS_VARIABLE = "ROBOLEASE_ADB_SERVER_PORTS"
 ANDROID_SERIAL_VARIABLE = "ANDROID_SERIAL"
 ANDROID_ADB_SERVER_PORT_VARIABLE = "ANDROID_ADB_SERVER_PORT"
-KINDS = (ios_simulator.KIND, ios_device.KIND, android_emulator.KIND)
-UNREACHABLE_MESSAGE = ("Cannot list devices: the device service (xcrun devicectl) did not answer. This command may "
-                       "be running in a sandbox, where devicectl cannot reach it.\n")
+KINDS = (ios_simulator.KIND, ios_device.KIND, android_emulator.KIND, android_device.KIND)
+# The kinds whose rows name a physical device, each read from its own device listing.
+HARDWARE_KINDS = (ios_device.KIND, android_device.KIND)
+NO_HARDWARE = {}
+UNREACHABLE_MESSAGES = {
+    ios_device.KIND: ("Cannot list devices: the device service (xcrun devicectl) did not answer. This command may "
+                      "be running in a sandbox, where devicectl cannot reach it.\n"),
+    android_device.KIND: ("Cannot list Android devices: the adb server on port %d could not be read. If none is "
+                          "running, ask the person to start it outside a sandbox with adb start-server.\n"
+                          % android_device.DEFAULT_SERVER_PORT),
+}
 
 
 Request = collections.namedtuple("Request", "owner devices spared_owner decide inherits kind slot")
@@ -260,7 +284,7 @@ def _parser(verb):
 
 def add_kind_options(parser):
     parser.add_argument("--kind", choices=KINDS,
-                        help="the kind of device to lease: %s, the default, %s or %s" % KINDS)
+                        help="the kind of device to lease: %s, the default, %s, %s or %s" % KINDS)
     parser.add_argument("--slot", metavar="N", type=_whole_number(1, None),
                         help="lease slot N alone, of whatever kind; a slot on request is leased only this way")
 
@@ -367,18 +391,28 @@ def devices_of(listed, rows):
     return simulators + ([] if avds is None else avds)
 
 
-def hardware_rows(pool_spec):
-    return [row for row in pool_spec.rows if row.kind == ios_device.KIND]
+def hardware_rows(pool_spec, kind):
+    return [row for row in pool_spec.rows if row.kind == kind]
 
 
 def slots_of(rows, devices, hardware):
-    """Every row's slot, in slot order: simulators and emulators from `devices`, and devices from
-    `hardware`, the device listing, which is None when it was not read or could not be."""
-    listed_rows = [row for row in rows if row.kind != ios_device.KIND]
-    slots = broker.resolve(listed_rows, devices) + broker.resolve_hardware(
-        [row for row in rows if row.kind == ios_device.KIND], hardware, ios_device.UNREACHABLE,
-        ios_device.NOT_CONNECTED)
+    """Every row's slot, in slot order: simulators and emulators from `devices`, and physical devices
+    from `hardware`, each hardware kind's device listing by kind; a kind it lacks, or whose listing
+    is None, was not read or could not be."""
+    listed_rows = [row for row in rows if row.kind not in HARDWARE_KINDS]
+    slots = (broker.resolve(listed_rows, devices)
+             + broker.resolve_hardware([row for row in rows if row.kind == ios_device.KIND],
+                                       hardware.get(ios_device.KIND), ios_device.UNREACHABLE, ios_device.NOT_CONNECTED)
+             + broker.resolve_hardware([row for row in rows if row.kind == android_device.KIND],
+                                       hardware.get(android_device.KIND), android_device.UNREACHABLE,
+                                       android_device.NOT_CONNECTED))
     return sorted(slots, key=lambda slot: slot.row.slot)
+
+
+def android_device_listing():
+    """The default adb server's device listing, or None when it cannot be read."""
+    port = int(os.environ.get(ADB_SERVER_PORT_SEAM, android_device.DEFAULT_SERVER_PORT))
+    return android_device.fetch_listing(port, seconds_from(ADB_LIST_TIMEOUT_SEAM, android_device.LIST_TIMEOUT_SECONDS))
 
 
 def keep_if_new(listed, moment):
@@ -399,7 +433,7 @@ def acquire(options):
     signals = runner.Signals() if options.wait is not None or is_emulator else None
 
     def decide(pool_spec, slots, leases, ahead, moment):
-        if kind == ios_device.KIND or options.slot is not None:
+        if kind in HARDWARE_KINDS or options.slot is not None:
             outcome = broker.acquire_without_runtime(slots, leases, owner, options.slot, evidence, cwd, moment, ahead)
         else:
             default_runtime = None if is_emulator else pool_spec.default_runtime
@@ -438,8 +472,8 @@ def kind_of(options):
         if options.kind not in (None, kind):
             raise UsageError("slot %d is an %s slot; it is not taken with --kind %s" % (options.slot, kind, options.kind))
         return kind
-    if options.kind == ios_device.KIND and options.runtime is not None:
-        raise UsageError("--runtime is not taken with --kind %s: a device has no runtime" % ios_device.KIND)
+    if options.kind in HARDWARE_KINDS and options.runtime is not None:
+        raise UsageError("--runtime is not taken with --kind %s: a device has no runtime" % options.kind)
     if options.kind == android_emulator.KIND and options.runtime is not None:
         raise UsageError("--runtime names a simulator runtime; an %s has none" % options.kind)
     return options.kind or ios_simulator.KIND
@@ -550,15 +584,15 @@ def one_pass(options, signals, request, place):
     if place.listed is None or options.listing != listing.STANDARD_INPUT:
         place.listed = listing_of(options, True)
     listed = place.listed
-    is_hardware = request.kind == ios_device.KIND
+    is_hardware = request.kind in HARDWARE_KINDS
     if is_hardware:
-        if not hardware_rows(pool_spec):
-            return Refused(exits.NO_POOL, "The pool spec at %s has no %s row.\n" % (path, ios_device.KIND), False), []
-        slots = woken_slots(pool_spec, listed, signals, request)
+        if not hardware_rows(pool_spec, request.kind):
+            return Refused(exits.NO_POOL, "The pool spec at %s has no %s row.\n" % (path, request.kind), False), []
+        slots = hardware_slots(pool_spec, listed, signals, request)
         if slots is None:
-            return Refused(exits.NO_POOL, UNREACHABLE_MESSAGE, False), []
+            return Refused(exits.NO_POOL, UNREACHABLE_MESSAGES[request.kind], False), []
     else:
-        slots = slots_of(pool_spec.rows, devices_of(listed, pool_spec.rows), None)
+        slots = slots_of(pool_spec.rows, devices_of(listed, pool_spec.rows), NO_HARDWARE)
     if not is_hardware and not broker.pool_is_known(broker.of_kind(slots, request.kind)):
         if listed.is_new:
             with held(signals), store.locked(state_dir()):
@@ -617,6 +651,16 @@ def ticket_runtime(pool_spec, request, wanted):
     return None if row is None else row.runtime
 
 
+def hardware_slots(pool_spec, listed, signals, request):
+    """Every slot, the request's kind's devices from that kind's device listing, or None when it
+    cannot be read. An Android device is never woken."""
+    if request.kind == ios_device.KIND:
+        return woken_slots(pool_spec, listed, signals, request)
+    hardware = android_device_listing()
+    return None if hardware is None else slots_of(pool_spec.rows, devices_of(listed, pool_spec.rows),
+                                                  {android_device.KIND: hardware})
+
+
 def woken_slots(pool_spec, listed, signals, request):
     """Every slot, the devices among them from the device listing, or None when it cannot be read.
     A slot the request could be granted whose device is listed but not connected gets one wake
@@ -624,7 +668,8 @@ def woken_slots(pool_spec, listed, signals, request):
     that renews a lease its owner holds could be granted no other slot, so it wakes none."""
     def fetched_slots():
         hardware = ios_device.fetch_listing(seconds_from(DEVICE_LIST_TIMEOUT_SEAM, ios_device.LIST_TIMEOUT_SECONDS))
-        return None if hardware is None else slots_of(pool_spec.rows, devices_of(listed, pool_spec.rows), hardware)
+        return None if hardware is None else slots_of(pool_spec.rows, devices_of(listed, pool_spec.rows),
+                                                      {ios_device.KIND: hardware})
     slots = fetched_slots()
     if slots is None:
         return None
@@ -763,7 +808,7 @@ def release(options):
         listed = supplied
     else:
         listed = fetched(cache, True)
-    slots = [] if pool_spec is None else slots_of(pool_spec.rows, devices_of(listed, pool_spec.rows), None)
+    slots = [] if pool_spec is None else slots_of(pool_spec.rows, devices_of(listed, pool_spec.rows), NO_HARDWARE)
     with store.locked(state_dir()) as locked_store:
         moment = after_fetch_now()
         marked = [] if options.no_shutdown else stamp_releasing(locked_store.leases, chosen, moment)
@@ -795,7 +840,7 @@ def mark_given_back(leases, chosen, is_without_shutdown, moment):
     """Removes `chosen` from `leases` when there is to be no shutdown, and a device's lease always,
     since nothing is done to a device; else marks them releasing. The caller holds the store's lock."""
     for lease in chosen:
-        if is_without_shutdown or lease["kind"] == ios_device.KIND:
+        if is_without_shutdown or lease["kind"] in HARDWARE_KINDS:
             leases.remove(lease)
         else:
             lease.update(state=broker.RELEASING, releasing_at=moment)
@@ -809,7 +854,7 @@ def shut_down_in_turn(chosen, starting):
     nothing is done to a device. Each of `starting`, a lease the caller was granted and has not
     started, is stamped starting now too while it is still stored as that grant, so it does not age
     while the caller stops other owners' devices."""
-    pending = [lease for lease in chosen if lease["kind"] != ios_device.KIND]
+    pending = [lease for lease in chosen if lease["kind"] not in HARDWARE_KINDS]
     while pending:
         if emulators.is_emulator(pending[0]):
             emulators.stop(pending[0], state_dir(), emulator_limits())
@@ -878,7 +923,7 @@ def run_with_devices(signals, options, kind):
     place = Place()
 
     def decide(pool_spec, slots, leases, ahead, moment):
-        if kind == ios_device.KIND or options.slot is not None:
+        if kind in HARDWARE_KINDS or options.slot is not None:
             return broker.grant_without_runtime(slots, leases, owner, options.devices, options.slot, evidence,
                                                 os.getcwd(), moment, ahead)
         default_runtime = None if kind == android_emulator.KIND else pool_spec.default_runtime
@@ -932,7 +977,7 @@ def refusal_message(outcome, slots, leases, kind):
                 % (outcome.runtime, CONVERGE_COMMAND))
     if isinstance(outcome, broker.Unavailable):
         chosen = [slot for slot in slots if slot.row.slot in outcome.slots]
-        return "\n".join(["Too few usable %s slots for this request:" % ios_device.KIND] + slot_lines(chosen, leases)) + "\n"
+        return "\n".join(["Too few usable %s slots for this request:" % kind] + slot_lines(chosen, leases)) + "\n"
     if isinstance(outcome, broker.Unmeetable):
         header = "The pool has %d device(s) %s; more were asked for." % (outcome.leasable,
                                                                          wanted_text(outcome.runtime, kind))
@@ -951,8 +996,8 @@ def wanted_text(runtime, kind):
 
 def environment_with(granted):
     """The wrapper's environment for the command: the three device variables for `granted`, in
-    slot order, or none of them when `granted` is None; for emulators, their serials and adb
-    servers too. The caller's `ANDROID_` variables stand unless emulators replace them."""
+    slot order, or none of them when `granted` is None; for Android leases, their serials and adb
+    servers too. The caller's `ANDROID_` variables stand unless Android leases replace them."""
     env = dict(os.environ)
     for name in (DEVICE_IDS_VARIABLE, DEVICE_ID_VARIABLE, SLOTS_VARIABLE, SERIALS_VARIABLE, ADB_SERVER_PORTS_VARIABLE):
         env.pop(name, None)
@@ -960,7 +1005,7 @@ def environment_with(granted):
         env[DEVICE_IDS_VARIABLE] = ",".join(lease["device_id"] for lease in granted)
         env[DEVICE_ID_VARIABLE] = granted[0]["device_id"]
         env[SLOTS_VARIABLE] = ",".join(str(lease["slot"]) for lease in granted)
-    if granted and emulators.is_emulator(granted[0]):
+    if granted and "serial" in granted[0]:
         env[SERIALS_VARIABLE] = ",".join(lease["serial"] for lease in granted)
         env[ADB_SERVER_PORTS_VARIABLE] = ",".join(str(lease["adb_server_port"]) for lease in granted)
         env[ANDROID_SERIAL_VARIABLE] = granted[0]["serial"]
@@ -1018,12 +1063,15 @@ def status(options):
         else:
             print("No pool spec at %s." % path)
         return exits.NO_POOL
-    is_without_simulators = is_emulators_only(pool_spec.rows)
+    is_without_simulators = wants_no_simulator_listing(pool_spec.rows)
     listed = NO_LISTING if is_without_simulators else listing_of(options, False)
-    has_hardware = bool(hardware_rows(pool_spec))
-    hardware = None
-    if has_hardware:
-        hardware = ios_device.fetch_listing(seconds_from(DEVICE_LIST_TIMEOUT_SEAM, ios_device.LIST_TIMEOUT_SECONDS))
+    has_hardware = any(row.kind in HARDWARE_KINDS for row in pool_spec.rows)
+    hardware = {}
+    if hardware_rows(pool_spec, ios_device.KIND):
+        hardware[ios_device.KIND] = ios_device.fetch_listing(seconds_from(DEVICE_LIST_TIMEOUT_SEAM,
+                                                                          ios_device.LIST_TIMEOUT_SECONDS))
+    if hardware_rows(pool_spec, android_device.KIND):
+        hardware[android_device.KIND] = android_device_listing()
     slots = slots_of(pool_spec.rows, devices_of(listed, pool_spec.rows), hardware)
     with store.locked(state_dir()) as locked_store:
         moment = now()
@@ -1041,14 +1089,15 @@ def status(options):
     return exits.OK if is_known or has_hardware else exits.NO_POOL
 
 
-def is_emulators_only(rows):
-    """Whether `rows` has an emulator row and no simulator row: no simulator listing is wanted."""
+def wants_no_simulator_listing(rows):
+    """Whether `rows` has an Android row of either kind and no simulator row: no simulator listing
+    is wanted."""
     kinds = {row.kind for row in rows}
-    return android_emulator.KIND in kinds and ios_simulator.KIND not in kinds
+    return ios_simulator.KIND not in kinds and bool(kinds.intersection((android_emulator.KIND, android_device.KIND)))
 
 
 def status_text(report, shows_emulators):
-    has_hardware = any(entry["kind"] == ios_device.KIND for entry in report["slots"])
+    has_hardware = any(entry["kind"] in HARDWARE_KINDS for entry in report["slots"])
     if report["source"] == listing.NONE and not has_hardware and not shows_emulators:
         return "No pool device found in the listing (listing source: %s)." % listing.NONE
     lines = [status_line(entry) for entry in report["slots"]]
@@ -1073,7 +1122,7 @@ def waiting_line(entry):
 
 
 def status_line(entry):
-    if entry["kind"] == ios_device.KIND:
+    if entry["kind"] in HARDWARE_KINDS:
         return hardware_status_line(entry)
     parts = (["slot %d" % entry["slot"]] + [part for part in (entry["name"], entry["model"], entry["runtime"])
                                             if part is not None]

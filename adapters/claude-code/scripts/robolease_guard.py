@@ -40,6 +40,7 @@ NUL = "\0"
 LEASED = "leased"
 PHYSICAL_KIND = "ios-device"
 ANDROID_KIND = "android-emulator"
+PHONE_KIND = "android-device"
 
 # The same forms as the session-start hook's: only text inside them reaches a reason.
 DEVICE_ID_FORM = re.compile(r"[A-Za-z0-9-]{1,64}")
@@ -52,6 +53,8 @@ SERIAL_FORM = re.compile(r"emulator-(56[0-7][02468]|568[02])")
 SERVER_PORT_RANGE = range(1024, 65536)
 RESERVED_SERVER_PORTS = range(5554, 5684)
 DEFAULT_SERVER_PORT = 5037
+# A phone row's serial.
+PHONE_SERIAL_FORM = re.compile(r"[A-Za-z0-9]{1,64}")
 
 JUDGED_TOOL_WORDS = ("simctl", "devicectl", "xcodebuild", "simulator", "robolease-admin")
 # Where a word whose last path part is an Android tool can start: not after a letter, digit or `_`.
@@ -68,6 +71,11 @@ ADB_SERIAL_OPTION = "-s"
 # Subcommands that end or re-point what the lease owns; `emu` and `shell` only with the next word.
 ADB_LIFE_SUBCOMMANDS = ("kill-server", "start-server", "reconnect", "connect", "disconnect", "pair", "reboot")
 ADB_LIFE_PAIRS = (("emu", "kill"), ("shell", "reboot"))
+# A phone may be rebooted with no further word; these re-point its transport, act on the shared server, or
+# reboot it into the bootloader.
+PHONE_LIFE_SUBCOMMANDS = ("kill-server", "start-server", "reconnect", "connect", "disconnect", "pair", "usb", "tcpip",
+                          "attach", "detach", "reboot-bootloader", "reboot-fastboot")
+PHONE_REBOOT = "reboot"
 EMULATOR_READS = ("-list-avds", "-version", "-help")
 AVDMANAGER_POOL_VERBS = ("create", "delete", "move")
 DEVICE_VARIABLE_WORDS = ("$ROBOLEASE_DEVICE_ID", "${ROBOLEASE_DEVICE_ID}")
@@ -136,10 +144,14 @@ once, as `--device <id>`, and carry no other single-dash word holding `d`, since
 DEVICECTL_OTHER = "`xcrun devicectl` runs only `list`, `help`, `device info` and `device` commands aimed at \
 a physical device this session holds, with no option before the subcommand."
 ADB_FORM = "an `adb` command must write `-P <port> -s <serial>` before its subcommand, naming the server \
-port and serial of an emulator this session holds, and no other option there; the guard reads no \
+port and serial of an emulator or phone this session holds, and no other option there; the guard reads no \
 `ANDROID_SERIAL` or `ANDROID_ADB_SERVER_PORT`."
 ADB_LIFE = "`adb` kill-server, start-server, reconnect, connect, disconnect, pair, emu kill, reboot and \
 shell reboot end or re-point the emulator, and the lease owns the emulator's life."
+PHONE_LIFE = "`adb` kill-server, start-server, reconnect, connect, disconnect, pair, usb, tcpip, attach, detach, \
+shell reboot, reboot-bootloader, reboot-fastboot and reboot with any further word act on the adb server every tool \
+shares, re-point the phone's transport or need hands at the phone, and emu kill is an emulator's; `reboot` alone \
+restarts the phone."
 EMULATOR_START = "`emulator` runs only `-list-avds`, `-version` and `-help`: starting an emulator is \
 RoboLease's, with `robolease acquire --kind android-emulator`."
 AVDMANAGER_POOL = "`avdmanager` create, delete and move change the AVDs the pool is made of, and are the \
@@ -150,7 +162,7 @@ option, `eval`, `bash`, `sh`, `zsh` or `xargs`, or in text the guard cannot read
 refused; write `adb` out as `adb -P <port> -s <serial>`, and leave starting an emulator to RoboLease."
 EMULATOR_RULES = (ADB_FORM, ANDROID_OPAQUE)
 # The Android rules that refuse whatever the session holds: their reason names nothing held.
-ANDROID_POOL_RULES = (ADB_LIFE, EMULATOR_START, AVDMANAGER_POOL)
+ANDROID_POOL_RULES = (ADB_LIFE, PHONE_LIFE, EMULATOR_START, AVDMANAGER_POOL)
 # The rules that mean "aimed at a simulator, but not a held one": only these lease at first need.
 SIMULATOR_RULES = (SIMCTL_DEVICE, XCODEBUILD_DESTINATION, XCODEBUILD_TEST, TOOL_INPUT)
 
@@ -177,9 +189,13 @@ HELD_EMULATOR_ONE = " This session holds the emulator reached as `%s`: start eac
 HELD_EMULATOR_SEVERAL = " This session holds the emulators reached as %s: start each `adb` command with one of \
 those."
 EMULATOR_HELD_FORM = "adb -P %d -s %s"
+HELD_PHONE_ONE = " This session holds the phone reached as `%s`: start each `adb` command for it with that."
+HELD_PHONE_SEVERAL = " This session holds the phones reached as %s: start each `adb` command for one with its \
+form."
 HELD_NO_EMULATOR = " This session holds no emulator: `robolease acquire --kind android-emulator --owner %s` \
 leases and starts one, which a sandboxed shell cannot do: ask the person to run it outside the sandbox."
 HELD_NO_EMULATOR_UNNAMED = " This session holds no emulator it can name."
+HELD_NO_ANDROID = " This session holds no Android device."
 RULES = " `robolease rules` prints the rules."
 FAILED = "RoboLease refused this command: its guard failed while reading it." + RULES
 
@@ -289,7 +305,7 @@ def first_need_reason(rule, rule_for, owner, payload, held):
     if device is None:
         return reason_for(rule, NOTHING_HELD, owner, False)
     # The device variable stands for nothing here: the agent's shell never received the new id.
-    rule = rule_for(Held((device,), (), False, held.emulators, held.android))
+    rule = rule_for(Held((device,), (), False, held.emulators, held.android, held.phones, held.emulator_slot))
     return None if rule is None else REFUSED % rule + LEASED_NOW % (device, owner, device) + RULES
 
 
@@ -339,7 +355,7 @@ def reason_for(rule, held, owner, is_variable):
     """The refusal by `rule` for a session holding `held`; with `is_variable`, and a device held,
     it says the guard does not read the shell variable the command names its device by."""
     if rule in EMULATOR_RULES:
-        return REFUSED % rule + emulators_held(held.emulators, owner) + RULES
+        return REFUSED % rule + android_held(held, owner) + RULES
     if rule in ANDROID_POOL_RULES:
         return REFUSED % rule + RULES
     if held.simulators or held.physical:
@@ -368,16 +384,26 @@ def physical_held(ids):
     return ""
 
 
-def emulators_held(emulators, owner):
-    """Each held emulator as `adb -P <port> -s <serial>`, or, holding none, how to lease one."""
-    forms = [EMULATOR_HELD_FORM % emulator for emulator in emulators]
-    if len(forms) == 1:
-        return HELD_EMULATOR_ONE % forms[0]
-    if forms:
-        return HELD_EMULATOR_SEVERAL % ", ".join("`%s`" % form for form in forms)
+def android_held(held, owner):
+    """Each held emulator and phone as `adb -P <port> -s <serial>`; holding neither, how to lease an
+    emulator when `status` shows an emulator slot, and nothing to lease otherwise."""
+    if held.emulators or held.phones:
+        return forms_held(held.emulators, HELD_EMULATOR_ONE, HELD_EMULATOR_SEVERAL) + forms_held(
+            held.phones, HELD_PHONE_ONE, HELD_PHONE_SEVERAL)
+    if not held.emulator_slot:
+        return HELD_NO_ANDROID
     if owner is not None:
         return HELD_NO_EMULATOR % owner
     return HELD_NO_EMULATOR_UNNAMED
+
+
+def forms_held(pairs, one, several):
+    forms = [EMULATOR_HELD_FORM % pair for pair in pairs]
+    if len(forms) == 1:
+        return one % forms[0]
+    if forms:
+        return several % ", ".join("`%s`" % form for form in forms)
+    return ""
 
 
 # MARK: - What the session holds
@@ -393,9 +419,10 @@ def is_in_form(value, form):
 
 # `variable`: whether the device variable stands for a held simulator: so for what `status` shows,
 # not for a lease the guard has just taken, whose id no shell has received. `emulators`: (server
-# port, serial) pairs. `android`: whether the Android tools are judged at all.
-Held = namedtuple("Held", "simulators physical variable emulators android")
-NOTHING_HELD = Held((), (), True, (), True)
+# port, serial) pairs, and `phones` the same for phones. `android`: whether the Android tools are judged at
+# all; `emulator_slot`: whether `status` shows an emulator slot, so a refusal may say how to lease one.
+Held = namedtuple("Held", "simulators physical variable emulators android phones emulator_slot")
+NOTHING_HELD = Held((), (), True, (), True, (), True)
 
 
 def held_ids(payload):
@@ -415,17 +442,21 @@ def held_ids(payload):
         return None
     slots = [slot for slot in slots if isinstance(slot, dict)]
     owner = owner_of(payload)
-    has_android = any(slot.get("kind") == ANDROID_KIND for slot in slots)
+    has_emulator_slot = any(slot.get("kind") == ANDROID_KIND for slot in slots)
+    has_android = has_emulator_slot or any(slot.get("kind") == PHONE_KIND for slot in slots)
     if owner is None:
-        return Held((), (), True, (), has_android)
+        return Held((), (), True, (), has_android, (), has_emulator_slot)
     leased = [slot for slot in slots if slot.get("owner") == owner and slot.get("state") == LEASED]
     devices = [slot for slot in leased if is_in_form(slot.get("device_id"), DEVICE_ID_FORM)]
     return Held(tuple(sorted({slot["device_id"] for slot in devices
-                              if slot.get("kind") not in (PHYSICAL_KIND, ANDROID_KIND)})),
+                              if slot.get("kind") not in (PHYSICAL_KIND, ANDROID_KIND, PHONE_KIND)})),
                 tuple(sorted({slot["device_id"] for slot in devices if slot.get("kind") == PHYSICAL_KIND})), True,
                 tuple(sorted({(slot["adb_server_port"], slot["serial"]) for slot in leased
                               if slot.get("kind") == ANDROID_KIND and is_held_emulator(slot)})),
-                has_android)
+                has_android,
+                tuple(sorted({(slot["adb_server_port"], slot["serial"]) for slot in leased
+                              if slot.get("kind") == PHONE_KIND and is_held_phone(slot)})),
+                has_emulator_slot)
 
 
 def is_held_emulator(slot):
@@ -433,6 +464,13 @@ def is_held_emulator(slot):
     port = slot.get("adb_server_port")
     return (is_in_form(slot.get("serial"), SERIAL_FORM) and isinstance(port, int) and not isinstance(port, bool)
             and port in SERVER_PORT_RANGE and port not in RESERVED_SERVER_PORTS and port != DEFAULT_SERVER_PORT)
+
+
+def is_held_phone(slot):
+    """Whether a phone slot's serial is in a row's form and its server port is the default server's."""
+    port = slot.get("adb_server_port")
+    return (is_in_form(slot.get("serial"), PHONE_SERIAL_FORM) and isinstance(port, int) and not isinstance(port, bool)
+            and port == DEFAULT_SERVER_PORT)
 
 
 def run_status():
@@ -837,7 +875,7 @@ def android_segment_rule(words, held):
         return ANDROID_OPAQUE if names_android_word(" ".join(words)) else None
     name, rest = command_name(words[index]), words[index + 1:]
     if name == ADB:
-        return adb_rule(rest, held.emulators)
+        return adb_rule(rest, held.emulators, held.phones)
     if name == EMULATOR:
         return emulator_rule(rest)
     if name == AVDMANAGER:
@@ -870,9 +908,10 @@ def opaque_rule(words):
     return OPAQUE if mentions_judged_tool(" ".join(words), True, False) else None
 
 
-def adb_rule(rest, emulators):
+def adb_rule(rest, emulators, phones):
     """Reads run for any session; any other command only as `-P <port> -s <serial> <subcommand>`,
-    each option once and in either order, naming one held emulator, and not ending or re-pointing it."""
+    each option once and in either order, naming one held emulator or phone, and not ending or
+    re-pointing it."""
     if rest and rest[0].lower() in ADB_READS:
         return None
     options = {}
@@ -885,13 +924,18 @@ def adb_rule(rest, emulators):
         index += 2
     if index == len(rest) or len(options) != 2:
         return ADB_FORM
-    if not any(options[ADB_SERVER_OPTION] == str(port) and options[ADB_SERIAL_OPTION] == serial
-               for port, serial in emulators):
-        return ADB_FORM
     subcommand = [word.lower() for word in rest[index:index + 2]]
-    if subcommand[0] in ADB_LIFE_SUBCOMMANDS or tuple(subcommand) in ADB_LIFE_PAIRS:
-        return ADB_LIFE
-    return None
+    if names_pair(options, emulators):
+        return ADB_LIFE if subcommand[0] in ADB_LIFE_SUBCOMMANDS or tuple(subcommand) in ADB_LIFE_PAIRS else None
+    if names_pair(options, phones):
+        is_life = (subcommand[0] in PHONE_LIFE_SUBCOMMANDS or tuple(subcommand) in ADB_LIFE_PAIRS
+                   or (subcommand[0] == PHONE_REBOOT and len(subcommand) > 1))
+        return PHONE_LIFE if is_life else None
+    return ADB_FORM
+
+
+def names_pair(options, pairs):
+    return any(options[ADB_SERVER_OPTION] == str(port) and options[ADB_SERIAL_OPTION] == serial for port, serial in pairs)
 
 
 def emulator_rule(rest):

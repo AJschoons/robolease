@@ -5,7 +5,7 @@ import fcntl
 import os
 
 from robolease import broker, files
-from robolease.drivers import android_emulator, ios_device, ios_simulator
+from robolease.drivers import android_device, android_emulator, ios_device, ios_simulator
 
 SCHEMA = 1
 STORE_NAME = "leases.json"
@@ -74,11 +74,19 @@ def _read(path):
 
 def _fits_its_kind(lease):
     """An emulator lease has a null runtime and the emulator fields (`android_emulator.LEASE_FIELDS`);
-    a device lease has a null runtime and is only ever `held`; a simulator lease has a text runtime;
-    neither is `starting` or has any of those fields."""
+    an Android device lease has a null runtime, is only ever `held`, and has its device id as its
+    `serial` and the default adb server's port, and no other emulator field; an iOS device lease has a
+    null runtime and is only ever `held`; a simulator lease has a text runtime; neither is `starting`
+    or has any of the emulator fields."""
     if lease["kind"] == android_emulator.KIND:
         return (lease.get("runtime", False) is None and android_emulator.is_lease_part(lease)
                 and (lease["emulator"] is None or broker.is_start_time(lease["emulator"]["started"])))
+    if lease["kind"] == android_device.KIND:
+        port = lease.get("adb_server_port")
+        return (lease.get("runtime", False) is None and lease["state"] == broker.HELD
+                and android_device.is_serial(lease.get("serial")) and lease["serial"] == lease["device_id"]
+                and files.is_integer(port) and port == android_device.DEFAULT_SERVER_PORT
+                and not any(field in lease for field in ("emulator", "starting_at")))
     if lease["kind"] == ios_device.KIND:
         has_its_runtime = lease.get("runtime", False) is None and lease["state"] == broker.HELD
     else:
@@ -88,10 +96,10 @@ def _fits_its_kind(lease):
 
 
 def _ticket_fits_its_kind(ticket):
-    """A ticket waits for a kind this store knows: an emulator or device ticket's runtime is null, a
+    """A ticket waits for a kind this store knows: an emulator's or a device's ticket's runtime is null, a
     simulator ticket's is text; one stored with no kind waits for simulators."""
     kind = broker.ticket_kind(ticket, ios_simulator.KIND)
-    if kind in (android_emulator.KIND, ios_device.KIND):
+    if kind in (android_emulator.KIND, ios_device.KIND, android_device.KIND):
         return ticket["runtime"] is None
     return kind == ios_simulator.KIND and ticket["runtime"] is not None
 

@@ -30,8 +30,8 @@ skill:
   what to do when there is no block.
 
 Neither session start nor the guard ever leases a slot the pool spec marks `"on_request": true`, a
-physical device or an Android emulator; only `acquire` or `run` asked for one by `--slot` or
-`--kind` leases one.
+physical device, an Android emulator or an Android phone; only `acquire` or `run` asked for one by
+`--slot` or `--kind` leases one.
 
 The hook script reaches RoboLease only by running the `robolease` command. **`robolease` must be
 on the `PATH` that Claude Code runs hooks with**; without it, a session start under `force` shows a
@@ -145,19 +145,27 @@ session does not hold. It refuses:
 - `killall` or `pkill` of a process named for the simulator, and `robolease-admin`.
 - `adb` unless it is written `adb -P <port> -s <serial> <subcommand> …`, with `-P` and `-s` before
   the subcommand, each once, in either order and with no other option there, naming the adb server
-  port and serial of one emulator the session holds; and, in that form, `kill-server`,
-  `start-server`, `reconnect`, `connect`, `disconnect`, `pair`, `emu kill`, `reboot` and
-  `shell reboot`, since the lease owns the emulator's life. A bare `adb devices` is refused: it
+  port and serial of one emulator or phone the session holds; and, in that form for an emulator,
+  `kill-server`, `start-server`, `reconnect`, `connect`, `disconnect`, `pair`, `emu kill`, `reboot`
+  and `shell reboot`, since the lease owns the emulator's life. A bare `adb devices` is refused: it
   starts the default adb server. `adb version`, `adb help`, `adb --version` and `adb --help` run
   whatever the session holds. A held emulator is one `status` shows leased to the session; one still
   `starting` is not held yet. `ANDROID_SERIAL` and `ANDROID_ADB_SERVER_PORT` written before the
   command count for nothing.
+- For a held phone, an `android-device` slot, the form is `adb -P 5037 -s <serial> <subcommand> …`:
+  a phone is on the machine's default adb server, and its serial is held as written, letter case
+  included. In that form `reboot` alone runs, since the phone comes back by itself; `reboot` with
+  any further word, `reboot-bootloader`, `reboot-fastboot` and `shell reboot` are refused, since
+  another mode or a power-off needs hands at the phone; and `kill-server`, `start-server`,
+  `reconnect`, `connect`, `disconnect`, `pair`, `emu kill`, `usb`, `tcpip`, `attach` and `detach`
+  are refused, since each acts on the server every tool shares or re-points the phone's transport.
 - `emulator` with anything but `-list-avds`, `-version` or `-help` alone, since starting one is
   RoboLease's.
 - `avdmanager` with `create`, `delete` or `move` as any of its words.
 
-The last three apply only on a machine whose `robolease status` shows an Android emulator slot; on
-one with none, `adb`, `emulator` and `avdmanager` run as written, in any form.
+The last four apply only on a machine whose `robolease status` shows an Android emulator slot or an
+Android phone slot; on one with neither, `adb`, `emulator` and `avdmanager` run as written, in any
+form.
 
 On such a machine, a command that names one of these tools is read as a simulator command is: one
 run through a wrapper given an option, such as `sudo -u nobody`, `env -i` or `env -`, or by `eval`,
@@ -231,13 +239,15 @@ that. The guard learns what the session holds from `robolease status --json`. Wh
 When it cannot read what the session holds, because `robolease` is missing, fails or takes more than
 10 seconds, it refuses every command that touches a device, and leases nothing.
 
-A refusal of an `adb` command not aimed at a held emulator, or of an Android tool run through a form
-the guard does not judge or in text it cannot read, names each emulator the session holds as
-`adb -P <port> -s <serial>`, or, when it holds none, `robolease acquire --kind android-emulator
---owner <session id>`, which leases and starts one. A refusal of `kill-server`, `reboot` and the
-like, of an `emulator` start, or of `avdmanager`, names no emulator. The guard never leases an
-emulator, and a sandboxed shell cannot start one: run that line outside the sandbox, or ask the
-person to.
+A refusal of an `adb` command not aimed at a held emulator or phone, or of an Android tool run
+through a form the guard does not judge or in text it cannot read, names each emulator and phone the
+session holds as `adb -P <port> -s <serial>`. When it holds neither, it names
+`robolease acquire --kind android-emulator --owner <session id>`, which leases and starts an
+emulator, on a machine whose `status` shows an emulator slot or cannot be read, and no `acquire`
+line otherwise: the guard never tells a session to lease a phone, which is leased only when a task
+asks for one. A refusal of `kill-server`, `reboot` and the like, of an `emulator` start, or of
+`avdmanager`, names no emulator or phone. The guard never leases an emulator, and a sandboxed shell
+cannot start one: run that line outside the sandbox, or ask the person to.
 
 **Leasing at first need.** When the session holds no simulator or physical device, its session id
 is 1 to 128 of `A-Z a-z 0-9 . _ : -`, `ROBOLEASE_AUTO` is not `off`, and a command is refused for being aimed

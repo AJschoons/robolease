@@ -47,6 +47,10 @@ Every `robolease-026-guard-quoted-text` row of §5 verified on 2026-12-02 on a b
 27c94d0.
 Every `robolease-011-android-pool-care` row of §5 verified on 2026-12-05 on a branch based at
 7e9b87b.
+Every `robolease-014-android-device-lease` row of §5 verified on 2026-12-05 on a branch based at
+ab0831e. The physical Android device rules of §7 were written against that branch's real-phone check:
+a socket read of `host:version`, `-P 5037 -s <serial>` on every command, one reboot, and the lock;
+the install, launch and terminate pre-authorization was not run.
 
 ## 1 · Identity
 
@@ -292,6 +296,25 @@ adds its row:
 | `rules` and `AGENTS.md` carry the Android pool's row key, converge and the `adb` form | `/usr/bin/python3 -m unittest tests.test_android_pool_care_texts` | `robolease-011-android-pool-care` |
 | No command lists AVDs by process | `/usr/bin/python3 -m unittest tests.test_android_no_avd_list` | `robolease-011-android-pool-care` |
 | An AVD home that cannot be read reaps nothing as vanished | `/usr/bin/python3 -m unittest tests.test_android_unreadable_avd_home` | `robolease-011-android-pool-care` |
+| An Android device row's form | `/usr/bin/python3 -m unittest tests.test_android_device_row` | `robolease-014-android-device-lease` |
+| `acquire` of an Android device, by kind and by slot, and what other requests get | `/usr/bin/python3 -m unittest tests.test_android_device_acquire` | `robolease-014-android-device-lease` |
+| Why an Android device is unavailable | `/usr/bin/python3 -m unittest tests.test_android_device_reasons` | `robolease-014-android-device-lease` |
+| The default adb server's device listing, and when it cannot be read | `/usr/bin/python3 -m unittest tests.test_android_device_listing` | `robolease-014-android-device-lease` |
+| `status` of an Android device slot | `/usr/bin/python3 -m unittest tests.test_android_device_status` | `robolease-014-android-device-lease` |
+| Releasing an Android device leaves it alone | `/usr/bin/python3 -m unittest tests.test_android_device_release` | `robolease-014-android-device-lease` |
+| Reaping an Android device lease | `/usr/bin/python3 -m unittest tests.test_android_device_reaping` | `robolease-014-android-device-lease` |
+| Waiting for an Android device | `/usr/bin/python3 -m unittest tests.test_android_device_waiting` | `robolease-014-android-device-lease` |
+| An Android device holder asks again | `/usr/bin/python3 -m unittest tests.test_android_device_owner_again` | `robolease-014-android-device-lease` |
+| `run` with an Android device | `/usr/bin/python3 -m unittest tests.test_android_device_run` | `robolease-014-android-device-lease` |
+| The maintainer's verbs on an Android device slot | `/usr/bin/python3 -m unittest tests.test_android_device_admin` | `robolease-014-android-device-lease` |
+| Nothing the adb server wrote is printed | `/usr/bin/python3 -m unittest tests.test_android_device_printed_text` | `robolease-014-android-device-lease` |
+| The guard: a held phone's serial in the held form, and what counts as a held phone | `/usr/bin/python3 -m unittest tests.test_guard_android_device_held` | `robolease-014-android-device-lease` |
+| The guard: `adb` at a phone not held, or not in the held form | `/usr/bin/python3 -m unittest tests.test_guard_android_device_refused` | `robolease-014-android-device-lease` |
+| The guard: a phone holder's reboot, server and transport commands; an emulator's pair judged by the emulator rules | `/usr/bin/python3 -m unittest tests.test_guard_android_device_life` | `robolease-014-android-device-lease` |
+| The guard: a phone's slot alone brings the Android rules in | `/usr/bin/python3 -m unittest tests.test_guard_android_device_status` | `robolease-014-android-device-lease` |
+| The guard: the refusal names held phones, and never a phone request | `/usr/bin/python3 -m unittest tests.test_guard_android_device_reason` | `robolease-014-android-device-lease` |
+| The instructions for a physical Android device, by token | `/usr/bin/python3 -m unittest tests.test_android_device_instructions` | `robolease-014-android-device-lease` |
+| Held-out examples for the guard on an Android phone | `/usr/bin/python3 -m unittest tests.test_android_device_held_out` | `robolease-014-android-device-lease` |
 | Personal-details check, whole tree | `/usr/bin/python3 tools/check_personal_details.py`; the runner also runs it with `--commits main..HEAD` | `robolease-000-bootstrap` |
 
 - **Verdict lines**: `Ran N tests in …` then `OK`, or `FAILED (failures=F, errors=E)`; exit code
@@ -383,6 +406,30 @@ adds its row:
   finds it already held. If the `mkdir` fails: `owner` names this
   session → continue; a live holder → stop; a stale holder → clear it, retake it, and note it in
   the ledger.
+
+**A physical Android device check** runs only when the brief asks for one, under these rules:
+
+- It addresses only the test devices the brief names, by `-P 5037 -s <serial>` on every `adb`
+  command but `adb version`, which reaches no server, with the SDK's `adb` by full path.
+- It never starts, kills or restarts the default adb server, and never runs `connect`,
+  `disconnect`, `pair`, `usb`, `tcpip`, `root`, `detach` or `attach`.
+- It runs an `adb` client at 5037 only after a socket read of `host:version` shows the server's
+  version is the client's: an `adb` client of another version restarts the server it reaches. With
+  nothing listening on 5037, its rows are `blocked`; it starts no server.
+- On a test device the brief names, the brief may pre-authorize reboot, launch and terminate, and
+  installing and removing a throwaway app; the brief's words then stand in for the typed yes for
+  those actions. Every other action and every other device needs the Owner's yes typed in the
+  session.
+- The pool spec and the lease store it uses are under the session's scratch directory, as for a
+  simulator check.
+- Evidence (every command, its exit status and its output) goes to `<session_dir>/evidence/<unit>/`
+  and keeps the device's real serial. Nothing the repository holds does: the code, the docs, the
+  commit messages and the change description write it as `<serial>`. Any other serial the server
+  lists is never addressed and is kept out of the evidence's summaries.
+- **Lock**: `android-device`, added to `run.json.locks` by the brief. It protects the phones and the
+  default adb server shared by every session on the machine. It is taken and released as the
+  Android lock is, at `<sessions root>/.android-device-lock`, before the first `adb` command and
+  again on every resume; a stale holder is cleared, retaken and noted there.
 
 **A physical iOS device check** runs only when the brief asks for one, under these rules:
 

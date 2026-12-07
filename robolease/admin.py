@@ -5,7 +5,7 @@ import os
 import sys
 
 from robolease import _entry, broker, cli, converge, emulators, exits, files, listing, spec, starter, store
-from robolease.drivers import android_emulator, ios_device, ios_simulator
+from robolease.drivers import android_emulator, ios_simulator
 
 PROG = "robolease-admin"
 VERB_WORDS = (
@@ -140,7 +140,7 @@ def converge_pool(options):
             sys.stderr.write("xcrun simctl list failed, so nothing was created or deleted.\n")
             return exits.NO_POOL
     simulators = [] if document is None else ios_simulator.devices_in(document)
-    slots = cli.slots_of(pool_spec.rows, simulators + cli.devices_of(listing.NO_LISTING, pool_spec.rows), None)
+    slots = cli.slots_of(pool_spec.rows, simulators + cli.devices_of(listing.NO_LISTING, pool_spec.rows), cli.NO_HARDWARE)
     with store.locked(cli.state_dir()) as locked_store:
         holders = {lease["device_id"]: lease["owner"] for lease in locked_store.leases}
         moment = cli.now()
@@ -374,7 +374,7 @@ def force_release(options):
     if options.no_shutdown and any(row.slot == options.slot and row.kind == android_emulator.KIND for row in rows):
         raise no_shutdown_refused()
     listed = listing.NO_LISTING if pool_spec is None else cli.listing_of(options, True)
-    slots = [] if pool_spec is None else cli.slots_of(pool_spec.rows, cli.devices_of(listed, pool_spec.rows), None)
+    slots = [] if pool_spec is None else cli.slots_of(pool_spec.rows, cli.devices_of(listed, pool_spec.rows), cli.NO_HARDWARE)
     with store.locked(cli.state_dir()) as locked_store:
         moment = cli.now()
         cli.keep_if_new(listed, moment)
@@ -386,7 +386,7 @@ def force_release(options):
             locked_store.leases.remove(lease)
         reaped, dropped, abandoned = cli.tidy(slots, locked_store, moment, None, True)
         if not options.no_shutdown:
-            for lease in [one for one in chosen if one["kind"] != ios_device.KIND]:
+            for lease in [one for one in chosen if one["kind"] not in cli.HARDWARE_KINDS]:
                 lease.update(state=broker.RELEASING, releasing_at=moment)
                 locked_store.leases.append(lease)
         if chosen or reaped or dropped:
@@ -411,7 +411,7 @@ def reap(options):
     reaped. Shuts down only the devices of the abandoned releases it finishes."""
     pool_spec = spec.load(cli.spec_path(options.spec))
     listed = listing.NO_LISTING if pool_spec is None else cli.listing_of(options, False)
-    slots = [] if pool_spec is None else cli.slots_of(pool_spec.rows, cli.devices_of(listed, pool_spec.rows), None)
+    slots = [] if pool_spec is None else cli.slots_of(pool_spec.rows, cli.devices_of(listed, pool_spec.rows), cli.NO_HARDWARE)
     with store.locked(cli.state_dir()) as locked_store:
         moment = cli.now()
         cli.keep_if_new(listed, moment)
@@ -439,7 +439,7 @@ def reserve(options):
         sys.stderr.write("%s reserve: the spec at %s has no slot %d.\n" % (PROG, path, options.slot))
         return exits.USAGE
     listed = cli.listing_of(options, False)
-    slots = cli.slots_of(pool_spec.rows, cli.devices_of(listed, pool_spec.rows), None)
+    slots = cli.slots_of(pool_spec.rows, cli.devices_of(listed, pool_spec.rows), cli.NO_HARDWARE)
     slot = next(one for one in slots if one.row is rows[0])
     with store.locked(cli.state_dir()) as locked_store:
         moment = cli.now()

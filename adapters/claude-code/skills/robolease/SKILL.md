@@ -1,6 +1,6 @@
 ---
 name: robolease
-description: Which iOS simulator or Android emulator this session may use, and what to do when it has none. Use before aiming any tool at an iOS simulator or an Android emulator: boot, build, test, adb.
+description: Which iOS simulator, Android emulator or Android phone this session may use, and what to do when it has none. Use before aiming any tool at an iOS simulator, an Android emulator or an Android phone: boot, build, test, adb.
 ---
 
 # RoboLease
@@ -84,6 +84,25 @@ without them. Never run
 `-version` or `-help`: the lease starts and stops the emulator.
 `robolease release --owner "$ROBOLEASE_OWNER"` gives it back and stops it.
 
+## Android phones and tablets
+
+A session never gets a physical Android device unless it asks for one:
+`robolease acquire --kind android-device --owner "$ROBOLEASE_OWNER"` leases a free one, and
+`--slot <N>` in place of `--kind android-device` leases slot N. Lease one only when the task needs
+real hardware. The lease prints its `serial` and `adb_server_port`: write every `adb` command as
+`adb -P <adb_server_port> -s <serial> <subcommand> …`, both written out, as for an emulator. Giving
+it back leaves the phone as it is, so remove what you installed before you release it.
+
+The phone is on this machine's default adb server, on port 5037, which RoboLease never starts or
+stops. Never run `adb kill-server` or `adb start-server`, nor `connect`, `disconnect`, `pair`,
+`usb`, `tcpip`, `attach`, `detach`, `shell reboot`, `reboot-bootloader`, `reboot-fastboot` or `reboot`
+with a mode; `reboot` alone restarts it.
+
+When `acquire` exits 4 and its message names the adb server, that server could not be read: tell the
+person, who starts it outside a sandbox. When `acquire` exits 3 for an Android phone, its message
+lists each slot with who holds it or why it is unavailable (not connected, not authorized, offline,
+not ready): tell the person that.
+
 ## What is refused
 
 A command aimed at a device this session does not hold is refused before it runs: `simctl` naming
@@ -91,8 +110,8 @@ no simulator you hold, or naming `booted`, `all` or another device; `simctl` `cr
 `delete`; `xcrun devicectl device` other than `info` naming no physical device you hold as `--device <id>`;
 every `devicectl` subcommand but `list`, `help` and `device`, `manage` and `diagnose` included; `xcodebuild` aimed at a device you do not hold, or `test` with
 no `-destination`; `killall Simulator`; `robolease-admin`; and, where the pool has an emulator
-slot, `adb` other than its four reads (`version`, `help`, `--version`, `--help`) unless written in
-the form above for an emulator you hold, `emulator` other than its three
+or phone slot, `adb` other than its four reads (`version`, `help`, `--version`, `--help`) unless
+written in the form above for an emulator or phone you hold, `emulator` other than its three
 reads, and `avdmanager` `create`, `delete` and `move`. The refusal names the devices you hold, the simulator it
-has just leased you, or the `acquire` line when you hold none: use that. When a refusal is wrong,
+has just leased you, or, when you hold none, the `acquire` line it prints, if any: use that. When a refusal is wrong,
 tell the person.

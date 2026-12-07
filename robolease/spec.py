@@ -4,10 +4,10 @@ import json
 import math
 
 from robolease import files
-from robolease.drivers import android_emulator, ios_device, ios_simulator
+from robolease.drivers import android_device, android_emulator, ios_device, ios_simulator
 
 SCHEMA = 1
-KINDS = (ios_simulator.KIND, ios_device.KIND, android_emulator.KIND)
+KINDS = (ios_simulator.KIND, ios_device.KIND, android_emulator.KIND, android_device.KIND)
 TEXT_FIELDS = ("name", "model", "runtime")
 SIMULATOR_ONLY_FIELDS = ("model", "runtime", "runtime_id")
 PORT_FIELDS = ("console_port", "adb_server_port")
@@ -16,9 +16,11 @@ EMULATOR_ONLY_FIELDS = PORT_FIELDS + ("system_image",)
 # `runtime_id` is None for a row matched by its runtime's name alone. A simulator row has None for
 # `udid`, the two ports and `system_image`; a device row has `udid` and None for `model`, `runtime`,
 # `runtime_id`, the ports and `system_image`; an emulator row has the two ports, `system_image` when it names one, and None for the rest.
+# An Android device row has `serial`, `adb_server_port` the default server's, and None for the rest;
+# every other row has None for `serial`.
 # `on_request` is True for a slot only `--slot N` leases, and always False on a device row.
 Row = collections.namedtuple("Row", "slot kind name model runtime runtime_id udid on_request console_port "
-                                    "adb_server_port system_image")
+                                    "adb_server_port system_image serial")
 # `bloat_gb` is None when the spec has no size limit.
 Spec = collections.namedtuple("Spec", "path default_runtime rows bloat_gb")
 
@@ -46,6 +48,7 @@ def load(path):
     rows.sort(key=lambda row: row.slot)
     _refuse_a_shared_name(path, rows)
     _refuse_a_shared_udid(path, rows)
+    _refuse_a_shared_serial(path, rows)
     for field in PORT_FIELDS:
         _refuse_a_shared_port(path, rows, field)
     return Spec(path, document["default_runtime"], rows, bloat_gb)
@@ -75,10 +78,24 @@ def _refuse_a_shared_udid(path, rows):
                                    % ", ".join(str(slot) for slot in slots))
 
 
-def _refuse_a_shared_port(path, rows, field):
-    ports = collections.Counter(getattr(row, field) for row in rows if getattr(row, field) is not None)
+def _refuse_a_shared_serial(path, rows):
+    """Raises `files.Unreadable` when two Android device rows carry one serial, compared exactly."""
+    slots_by_serial = collections.OrderedDict()
     for row in rows:
-        if getattr(row, field) is not None and ports[getattr(row, field)] > 1:
+        if row.serial is not None:
+            slots_by_serial.setdefault(row.serial, []).append(row.slot)
+    for slots in slots_by_serial.values():
+        if len(slots) > 1:
+            raise files.Unreadable(path, "the rows with slots %s carry one serial; a serial is on one row only"
+                                   % ", ".join(str(slot) for slot in slots))
+
+
+def _refuse_a_shared_port(path, rows, field):
+    """Raises `files.Unreadable` when two emulator rows carry one port in `field`."""
+    rows = [row for row in rows if row.kind == android_emulator.KIND]
+    ports = collections.Counter(getattr(row, field) for row in rows)
+    for row in rows:
+        if ports[getattr(row, field)] > 1:
             raise files.Unreadable(path, "the row with slot %d, name %s: its %s is on another row too"
                                    % (row.slot, _shown(row.name), field))
 
@@ -95,7 +112,9 @@ def _row(path, entry):
         return _device_row(path, entry, where)
     if entry["kind"] == android_emulator.KIND:
         return _emulator_row(path, entry, where)
-    _refuse_fields(path, entry, where, ("udid",) + EMULATOR_ONLY_FIELDS)
+    if entry["kind"] == android_device.KIND:
+        return _android_device_row(path, entry, where)
+    _refuse_fields(path, entry, where, ("udid", "serial") + EMULATOR_ONLY_FIELDS)
     for field in TEXT_FIELDS:
         if not _is_text(entry.get(field)):
             raise files.Unreadable(path, "%s: no %s" % (where, field))
@@ -103,7 +122,7 @@ def _row(path, entry):
     if "runtime_id" in entry and not (isinstance(runtime_id, str) and ios_simulator.is_identifier(runtime_id)):
         raise files.Unreadable(path, "%s: runtime_id is not 1 to 128 characters from A-Z a-z 0-9 . _ -" % where)
     return Row(entry["slot"], entry["kind"], entry["name"], entry["model"], entry["runtime"], runtime_id, None,
-               _on_request(path, entry, where), None, None, None)
+               _on_request(path, entry, where), None, None, None, None)
 
 
 def _on_request(path, entry, where):
@@ -116,16 +135,27 @@ def _on_request(path, entry, where):
 def _device_row(path, entry, where):
     if not _is_text(entry.get("name")):
         raise files.Unreadable(path, "%s: no name" % where)
-    _refuse_fields(path, entry, where, SIMULATOR_ONLY_FIELDS + ("on_request",) + EMULATOR_ONLY_FIELDS)
+    _refuse_fields(path, entry, where, SIMULATOR_ONLY_FIELDS + ("on_request", "serial") + EMULATOR_ONLY_FIELDS)
     if not ios_device.is_udid(entry.get("udid")):
         raise files.Unreadable(path, "%s: udid is not 1 to 64 characters from A-Z a-z 0-9 -" % where)
-    return Row(entry["slot"], entry["kind"], entry["name"], None, None, None, entry["udid"], False, None, None, None)
+    return Row(entry["slot"], entry["kind"], entry["name"], None, None, None, entry["udid"], False, None, None, None,
+               None)
+
+
+def _android_device_row(path, entry, where):
+    if not _is_text(entry.get("name")):
+        raise files.Unreadable(path, "%s: no name" % where)
+    _refuse_fields(path, entry, where, SIMULATOR_ONLY_FIELDS + ("udid", "on_request") + EMULATOR_ONLY_FIELDS)
+    if not android_device.is_serial(entry.get("serial")):
+        raise files.Unreadable(path, "%s: serial is not 1 to 64 characters from A-Z a-z 0-9" % where)
+    return Row(entry["slot"], entry["kind"], entry["name"], None, None, None, None, False, None,
+               android_device.DEFAULT_SERVER_PORT, None, entry["serial"])
 
 
 def _emulator_row(path, entry, where):
     if not android_emulator.is_name(entry.get("name")):
         raise files.Unreadable(path, "%s: name is not 1 to 64 characters from A-Z a-z 0-9 . _ -" % where)
-    _refuse_fields(path, entry, where, SIMULATOR_ONLY_FIELDS + ("udid",))
+    _refuse_fields(path, entry, where, SIMULATOR_ONLY_FIELDS + ("udid", "serial"))
     if not android_emulator.is_console_port(entry.get("console_port")):
         raise files.Unreadable(path, "%s: console_port is not an even whole number from %d to %d" % (
             where, android_emulator.FIRST_CONSOLE_PORT, android_emulator.LAST_CONSOLE_PORT))
@@ -139,7 +169,7 @@ def _emulator_row(path, entry, where):
         raise files.Unreadable(path, "%s: system_image is not three parts joined by /, each 1 to 64 characters "
                                      "from A-Z a-z 0-9 . _ - and none . or .." % where)
     return Row(entry["slot"], entry["kind"], entry["name"], None, None, None, None,
-               _on_request(path, entry, where), entry["console_port"], entry["adb_server_port"], system_image)
+               _on_request(path, entry, where), entry["console_port"], entry["adb_server_port"], system_image, None)
 
 
 def _refuse_fields(path, entry, where, fields):
