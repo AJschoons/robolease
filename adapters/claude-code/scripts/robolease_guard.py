@@ -76,6 +76,14 @@ ADB_LIFE_PAIRS = (("emu", "kill"), ("shell", "reboot"))
 PHONE_LIFE_SUBCOMMANDS = ("kill-server", "start-server", "reconnect", "connect", "disconnect", "pair", "usb", "tcpip",
                           "attach", "detach", "reboot-bootloader", "reboot-fastboot")
 PHONE_REBOOT = "reboot"
+# `adb` waits on a `wait-for-…` word, then runs the words after it as its subcommand.
+WAIT_PREFIX = "wait-for-"
+# Each sends the words after it, `shell` after its options, to the device's shell.
+SHELL_SUBCOMMAND = "shell"
+DEVICE_COMMAND_SUBCOMMANDS = (SHELL_SUBCOMMAND, "exec-out", "exec-in")
+# `shell`'s options as `getopt` reads `+e:ntTx`: `e` takes a value; `--` ends them.
+SHELL_VALUE_OPTION = "e"
+OPTIONS_END = "--"
 EMULATOR_READS = ("-list-avds", "-version", "-help")
 AVDMANAGER_POOL_VERBS = ("create", "delete", "move")
 DEVICE_VARIABLE_WORDS = ("$ROBOLEASE_DEVICE_ID", "${ROBOLEASE_DEVICE_ID}")
@@ -149,11 +157,14 @@ port and serial of an emulator or phone this session holds, and no other option 
 ADB_LIFE = "`adb` kill-server, start-server, reconnect, connect, disconnect, pair, emu kill, reboot and \
 shell reboot end or re-point the emulator, and the lease owns the emulator's life."
 PHONE_LIFE = "`adb` kill-server, start-server, reconnect, connect, disconnect, pair, usb, tcpip, attach, detach, \
-shell reboot, reboot-bootloader, reboot-fastboot and reboot with any further word act on the adb server every tool \
-shares, re-point the phone's transport or need hands at the phone, and emu kill is an emulator's; `reboot` alone \
-restarts the phone."
+reboot-bootloader, reboot-fastboot, reboot with any further word, and a device command whose first word is `reboot` \
+after `shell` and its options, `exec-out` or `exec-in` act on the adb server every tool shares, re-point the phone's \
+transport or need hands at the phone, and emu kill is an emulator's; `wait-for-` words before any of these change \
+nothing, and `reboot` alone restarts the phone."
 EMULATOR_START = "`emulator` runs only `-list-avds`, `-version` and `-help`: starting an emulator is \
 RoboLease's, with `robolease acquire --kind android-emulator`."
+EMULATOR_START_NO_SLOT = "`emulator` runs only `-list-avds`, `-version` and `-help`: starting an emulator is \
+RoboLease's, and this machine's pool has no emulator slot."
 AVDMANAGER_POOL = "`avdmanager` create, delete and move change the AVDs the pool is made of, and are the \
 maintainer's."
 # The rules that mean "aimed at an emulator, but not a held one": their reason names the emulators held.
@@ -162,7 +173,7 @@ option, `eval`, `bash`, `sh`, `zsh` or `xargs`, or in text the guard cannot read
 refused; write `adb` out as `adb -P <port> -s <serial>`, and leave starting an emulator to RoboLease."
 EMULATOR_RULES = (ADB_FORM, ANDROID_OPAQUE)
 # The Android rules that refuse whatever the session holds: their reason names nothing held.
-ANDROID_POOL_RULES = (ADB_LIFE, PHONE_LIFE, EMULATOR_START, AVDMANAGER_POOL)
+ANDROID_POOL_RULES = (ADB_LIFE, PHONE_LIFE, EMULATOR_START, EMULATOR_START_NO_SLOT, AVDMANAGER_POOL)
 # The rules that mean "aimed at a simulator, but not a held one": only these lease at first need.
 SIMULATOR_RULES = (SIMCTL_DEVICE, XCODEBUILD_DESTINATION, XCODEBUILD_TEST, TOOL_INPUT)
 
@@ -877,7 +888,7 @@ def android_segment_rule(words, held):
     if name == ADB:
         return adb_rule(rest, held.emulators, held.phones)
     if name == EMULATOR:
-        return emulator_rule(rest)
+        return emulator_rule(rest, held.emulator_slot)
     if name == AVDMANAGER:
         return avdmanager_rule(rest)
     return None
@@ -924,24 +935,53 @@ def adb_rule(rest, emulators, phones):
         index += 2
     if index == len(rest) or len(options) != 2:
         return ADB_FORM
-    subcommand = [word.lower() for word in rest[index:index + 2]]
     if names_pair(options, emulators):
+        subcommand = [word.lower() for word in rest[index:index + 2]]
         return ADB_LIFE if subcommand[0] in ADB_LIFE_SUBCOMMANDS or tuple(subcommand) in ADB_LIFE_PAIRS else None
     if names_pair(options, phones):
-        is_life = (subcommand[0] in PHONE_LIFE_SUBCOMMANDS or tuple(subcommand) in ADB_LIFE_PAIRS
-                   or (subcommand[0] == PHONE_REBOOT and len(subcommand) > 1))
-        return PHONE_LIFE if is_life else None
+        return PHONE_LIFE if is_phone_life(rest[index:]) else None
     return ADB_FORM
+
+
+def is_phone_life(words):
+    """Whether a held phone's subcommand words end, re-point or power it off: read past leading wait
+    words, then a device command's first word, or else the subcommand as the emulator's is read."""
+    index = 0
+    while index < len(words) and words[index].lower().startswith(WAIT_PREFIX):
+        index += 1
+    if index == len(words):
+        return False
+    first = words[index].lower()
+    if first in DEVICE_COMMAND_SUBCOMMANDS:
+        index = past_shell_options(words, index + 1) if first == SHELL_SUBCOMMAND else index + 1
+        parts = words[index].split() if index < len(words) else []
+        return bool(parts) and parts[0].lower() == PHONE_REBOOT
+    subcommand = [word.lower() for word in words[index:index + 2]]
+    return (subcommand[0] in PHONE_LIFE_SUBCOMMANDS or tuple(subcommand) in ADB_LIFE_PAIRS
+            or (subcommand[0] == PHONE_REBOOT and len(subcommand) > 1))
+
+
+def past_shell_options(words, index):
+    """The index of the first word after `shell`'s options, which start at `index`; a lone `-`,
+    where `getopt` stops, is skipped too."""
+    while index < len(words) and words[index].startswith("-"):
+        word = words[index]
+        index += 1
+        if word == OPTIONS_END:
+            break
+        if word.find(SHELL_VALUE_OPTION, 1) == len(word) - 1:
+            index += 1
+    return index
 
 
 def names_pair(options, pairs):
     return any(options[ADB_SERVER_OPTION] == str(port) and options[ADB_SERIAL_OPTION] == serial for port, serial in pairs)
 
 
-def emulator_rule(rest):
+def emulator_rule(rest, has_emulator_slot):
     if len(rest) == 1 and rest[0].lower() in EMULATOR_READS:
         return None
-    return EMULATOR_START
+    return EMULATOR_START if has_emulator_slot else EMULATOR_START_NO_SLOT
 
 
 def avdmanager_rule(rest):

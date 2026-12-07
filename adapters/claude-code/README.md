@@ -159,6 +159,9 @@ session does not hold. It refuses:
   another mode or a power-off needs hands at the phone; and `kill-server`, `start-server`,
   `reconnect`, `connect`, `disconnect`, `pair`, `emu kill`, `usb`, `tcpip`, `attach` and `detach`
   are refused, since each acts on the server every tool shares or re-points the phone's transport.
+  Each of those refused is refused after `wait-for-…` words too, and a device command whose first
+  word is `reboot` is refused behind `shell` and its options, `exec-out` or `exec-in`, as in `shell -t reboot` or
+  `exec-out reboot bootloader`.
 - `emulator` with anything but `-list-avds`, `-version` or `-help` alone, since starting one is
   RoboLease's.
 - `avdmanager` with `create`, `delete` or `move` as any of its words.
@@ -246,8 +249,10 @@ session holds as `adb -P <port> -s <serial>`. When it holds neither, it names
 emulator, on a machine whose `status` shows an emulator slot or cannot be read, and no `acquire`
 line otherwise: the guard never tells a session to lease a phone, which is leased only when a task
 asks for one. A refusal of `kill-server`, `reboot` and the like, of an `emulator` start, or of
-`avdmanager`, names no emulator or phone. The guard never leases an emulator, and a sandboxed shell
-cannot start one: run that line outside the sandbox, or ask the person to.
+`avdmanager`, names no emulator or phone; one of an `emulator` start names
+`robolease acquire --kind android-emulator` on a machine whose `status` shows an emulator slot or
+cannot be read, and no `acquire` line otherwise. The guard never leases an emulator, and a
+sandboxed shell cannot start one: run that line outside the sandbox, or ask the person to.
 
 **Leasing at first need.** When the session holds no simulator or physical device, its session id
 is 1 to 128 of `A-Z a-z 0-9 . _ : -`, `ROBOLEASE_AUTO` is not `off`, and a command is refused for being aimed

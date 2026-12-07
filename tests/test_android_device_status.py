@@ -264,5 +264,25 @@ class EmulatorAndIosDevicePool(AndroidDeviceTestCase):
         self.assertEqual(0, self.connections())
 
 
+class IosDeviceAndPhonePool(AndroidDeviceTestCase):
+    """Slot 20 an `ios-device` row and slot 30 the phone, listed on the default server; no simulator
+    row and no emulator row; the fake `xcrun` would list `Example Sim 1` if asked."""
+
+    def setUp(self):
+        super().setUp()
+        self.given_clock(CLOCK)
+        self.given_spec([device_row(name="Example iPad"), phone_row()])
+        self.given_devices(sim(SIM_NAME, 1))
+        self.given_listed(usb_line(PHONE_SERIAL))
+
+    def test_shows_both_slots_exits_0_and_runs_no_simctl__for_status_json(self):
+        """robolease-029 row 14: a spec of an `ios-device` row and an `android-device` row, no simulator row: `status --json` exits 0, prints slots 20 and 30, and the fake `xcrun` records no `simctl` call (`wants_no_simulator_listing`, "an Android row of either kind and no simulator row"; gate U1 §10)"""
+        result, status = self.status_json()
+
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual([20, PHONE_SLOT], [entry["slot"] for entry in status["slots"]])
+        self.assertEqual([], [call for call in self.fake.calls() if call["argv"][:1] == ["simctl"]])
+
+
 if __name__ == "__main__":
     unittest.main()

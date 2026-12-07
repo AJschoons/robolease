@@ -51,6 +51,8 @@ Every `robolease-014-android-device-lease` row of §5 verified on 2026-12-05 on 
 ab0831e. The physical Android device rules of §7 were written against that branch's real-phone check:
 a socket read of `host:version`, `-P 5037 -s <serial>` on every command, one reboot, and the lock;
 the install, launch and terminate pre-authorization was not run.
+Every `robolease-029-phone-server-guard` row of §5 verified on 2026-12-06 on a branch based at
+97a2e6c.
 
 ## 1 · Identity
 
@@ -315,6 +317,7 @@ adds its row:
 | The guard: the refusal names held phones, and never a phone request | `/usr/bin/python3 -m unittest tests.test_guard_android_device_reason` | `robolease-014-android-device-lease` |
 | The instructions for a physical Android device, by token | `/usr/bin/python3 -m unittest tests.test_android_device_instructions` | `robolease-014-android-device-lease` |
 | Held-out examples for the guard on an Android phone | `/usr/bin/python3 -m unittest tests.test_android_device_held_out` | `robolease-014-android-device-lease` |
+| The guard: a held phone's words past `wait-for-`, behind `shell` options, `exec-out` and `exec-in`; the `emulator` start refusal on a pool with no emulator slot | `/usr/bin/python3 -m unittest tests.test_guard_android_device_words` | `robolease-029-phone-server-guard` |
 | Personal-details check, whole tree | `/usr/bin/python3 tools/check_personal_details.py`; the runner also runs it with `--commits main..HEAD` | `robolease-000-bootstrap` |
 
 - **Verdict lines**: `Ran N tests in …` then `OK`, or `FAILED (failures=F, errors=E)`; exit code
