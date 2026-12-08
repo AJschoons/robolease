@@ -20,8 +20,8 @@ def run(prog, summary, argv):
         print(summary)
         print()
         print("options:")
-        print("  --version  print the version and exit")
-        print("  --help     print this help and exit")
+        print("  --version  Print the version and exit")
+        print("  --help     Print this help and exit")
         return EXIT_OK
     print(usage, file=sys.stderr)
     return EXIT_USAGE

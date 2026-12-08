@@ -14,18 +14,18 @@ from robolease.drivers import android_device, android_emulator, ios_device, ios_
 
 PROG = "robolease"
 VERB_WORDS = (
-    ("acquire", ("lease a pool device to an owner and print the lease as one line of JSON",)),
-    ("status", ("show every slot in the pool and who holds it",)),
-    ("release", ("give the owner's leases back and shut their devices down",)),
-    ("run", ("run a command with pool devices leased to it, given back when it ends",)),
-    ("rules", ("print the rules for using a leased device",)),
+    ("acquire", ("Lease a pool device to an owner and print the lease as one line of JSON",)),
+    ("status", ("Show every slot in the pool and who holds it",)),
+    ("release", ("Give the owner's leases back and shut their devices down",)),
+    ("run", ("Run a command with pool devices leased to it, given back when it ends",)),
+    ("rules", ("Print the rules for using a leased device",)),
 )
 # SUMMARY's verb column: the longest verb's width plus one.
 VERB_WIDTH = 8
 HELP_OPTION = "--help"
-HELP_LINE = "print this help and exit"
+HELP_LINE = "Print this help and exit"
 RUN_COMMAND_USAGE = " -- command [argument ...]"
-LISTING_HELP = "a saved xcrun simctl list -j document to read in place of a live listing"
+LISTING_HELP = "A saved xcrun simctl list -j document to read in place of a live listing"
 
 RULES = """RoboLease usage rules
 
@@ -249,52 +249,52 @@ def _parser(verb):
     if verb == "rules":
         return parser
     parser.add_argument("--spec", metavar="PATH",
-                        help="the pool spec; else ROBOLEASE_SPEC, else %s" % DEFAULT_SPEC)
+                        help="The pool spec; else ROBOLEASE_SPEC, else %s" % DEFAULT_SPEC)
     parser.add_argument("--listing", metavar="PATH", help=LISTING_HELP)
     if verb == "acquire":
-        parser.add_argument("--owner", help="who holds the lease: 1 to 128 characters from A-Z a-z 0-9 . _ : -; "
+        parser.add_argument("--owner", help="Who holds the lease: 1 to 128 characters from A-Z a-z 0-9 . _ : -; "
                                             "else ROBOLEASE_OWNER")
-        parser.add_argument("--runtime", type=_runtime, help="lease only a device on the runtime of this name")
+        parser.add_argument("--runtime", type=_runtime, help="Lease only a device on the runtime of this name")
         parser.add_argument("--wait", metavar="SECONDS", type=_whole_number(1, None),
-                            help="when no device is free, wait in the queue up to SECONDS instead of exiting 3")
-        parser.add_argument("--cwd", metavar="PATH", help="the folder the lease records; else the current one")
+                            help="When no device is free, wait in the queue up to SECONDS instead of exiting 3")
+        parser.add_argument("--cwd", metavar="PATH", help="The folder the lease records; else the current one")
         parser.add_argument("--owner-pid", metavar="PID", type=_whole_number(0, broker.LARGEST_PID), default=0,
-                            help="the owner's process: the lease is reaped once it is gone; 0, the default, for none")
+                            help="The owner's process: the lease is reaped once it is gone; 0, the default, for none")
         parser.add_argument("--ttl", metavar="SECONDS", type=_whole_number(1, None),
                             default=broker.DEFAULT_TIME_LIMIT_SECONDS,
-                            help="with no process to watch, the lease is reaped SECONDS after its last renewal; "
+                            help="With no process to watch, the lease is reaped SECONDS after its last renewal; "
                                  "%d by default" % broker.DEFAULT_TIME_LIMIT_SECONDS)
         parser.add_argument("--inherit", action="store_true",
-                            help="first take over the leases of other owners that record this --owner-pid")
+                            help="First take over the leases of other owners that record this --owner-pid")
         add_kind_options(parser)
     elif verb == "release":
-        parser.add_argument("--owner", help="whose leases to give back; else ROBOLEASE_OWNER")
-        parser.add_argument("--slot", metavar="N", type=_whole_number(1, None), help="give back slot N's lease only")
-        parser.add_argument("--no-shutdown", action="store_true", help="leave the devices running")
+        parser.add_argument("--owner", help="Whose leases to give back; else ROBOLEASE_OWNER")
+        parser.add_argument("--slot", metavar="N", type=_whole_number(1, None), help="Give back slot N's lease only")
+        parser.add_argument("--no-shutdown", action="store_true", help="Leave the devices running")
         parser.add_argument("--keep-pid-evidence", action="store_true",
-                            help="give back only the leases that record no process")
+                            help="Give back only the leases that record no process")
     elif verb == "run":
         parser.add_argument("--devices", metavar="N", type=_whole_number(0, None), default=1,
-                            help="how many devices to lease, 1 by default; 0 leases none")
-        parser.add_argument("--runtime", type=_runtime, help="lease only devices on the runtime of this name")
+                            help="How many devices to lease, 1 by default; 0 leases none")
+        parser.add_argument("--runtime", type=_runtime, help="Lease only devices on the runtime of this name")
         parser.add_argument("--wait", metavar="SECONDS", type=_whole_number(1, None),
-                            help="when too few devices are free, wait in the queue up to SECONDS instead of exiting 3")
+                            help="When too few devices are free, wait in the queue up to SECONDS instead of exiting 3")
         parser.add_argument("--ttl", metavar="SECONDS", type=_whole_number(1, None), default=RUN_TIME_LIMIT_SECONDS,
-                            help="if this wrapper's start time cannot be read, its leases are reaped SECONDS after "
+                            help="If this wrapper's start time cannot be read, its leases are reaped SECONDS after "
                                  "its last renewal; %d by default" % RUN_TIME_LIMIT_SECONDS)
-        parser.add_argument("--no-shutdown", action="store_true", help="leave the devices running when the command ends")
+        parser.add_argument("--no-shutdown", action="store_true", help="Leave the devices running when the command ends")
         add_kind_options(parser)
     else:
-        parser.add_argument("--json", action="store_true", help="print the pool as one JSON object")
+        parser.add_argument("--json", action="store_true", help="Print the pool as one JSON object")
     return parser
 
 
 
 def add_kind_options(parser):
     parser.add_argument("--kind", choices=KINDS,
-                        help="the kind of device to lease: %s, the default, %s, %s or %s" % KINDS)
+                        help="The kind of device to lease: %s, the default, %s, %s or %s" % KINDS)
     parser.add_argument("--slot", metavar="N", type=_whole_number(1, None),
-                        help="lease slot N alone, of whatever kind; a slot on request is leased only this way")
+                        help="Lease slot N alone, of whatever kind; a slot on request is leased only this way")
 
 
 def main(argv=None):

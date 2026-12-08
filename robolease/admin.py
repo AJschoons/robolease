@@ -9,14 +9,14 @@ from robolease.drivers import android_emulator, ios_simulator
 
 PROG = "robolease-admin"
 VERB_WORDS = (
-    ("converge", ("create and delete simulators until they match the spec; a dry run without --apply,",
+    ("converge", ("Create and delete simulators until they match the spec; a dry run without --apply,",
                   "and with --check only whether they do")),
-    ("init", ("write a starter spec where none is; --prefix TEXT adopts devices named TEXT <n>",)),
-    ("release", ("with --force --slot N, take slot N's lease back from whoever holds it",)),
-    ("reap", ("drop the leases whose holders are gone, finish the releases cut short, and say which",)),
-    ("repair", ("set aside the store's broken entries after copying it; a dry run without --apply",)),
-    ("reserve", ("with --slot N [--note TEXT], keep slot N from every request until it is unreserved",)),
-    ("unreserve", ("with --slot N, end slot N's reservation",)),
+    ("init", ("Write a starter spec where none is; --prefix TEXT adopts devices named TEXT <n>",)),
+    ("release", ("With --force --slot N, take slot N's lease back from whoever holds it",)),
+    ("reap", ("Drop the leases whose holders are gone, finish the releases cut short, and say which",)),
+    ("repair", ("Set aside the store's broken entries after copying it; a dry run without --apply",)),
+    ("reserve", ("With --slot N [--note TEXT], keep slot N from every request until it is unreserved",)),
+    ("unreserve", ("With --slot N, end slot N's reservation",)),
 )
 # SUMMARY's verb column: the width of the longest verb, `unreserve`.
 VERB_WIDTH = 9
@@ -53,32 +53,32 @@ def _parser(verb):
     parser = cli.new_parser(_Parser, PROG, verb, VERB_WORDS)
     if verb not in ("unreserve", "repair"):
         parser.add_argument("--spec", metavar="PATH",
-                            help="the pool spec; else ROBOLEASE_SPEC, else %s" % cli.DEFAULT_SPEC)
+                            help="The pool spec; else ROBOLEASE_SPEC, else %s" % cli.DEFAULT_SPEC)
     if verb == "converge":
         mode = parser.add_mutually_exclusive_group()
-        mode.add_argument("--apply", action="store_true", help="create and delete the devices the plan names")
+        mode.add_argument("--apply", action="store_true", help="Create and delete the devices the plan names")
         mode.add_argument("--check", action="store_true",
-                          help="change nothing; print nothing and exit 0 when the simulators match the spec, "
+                          help="Change nothing; print nothing and exit 0 when the simulators match the spec, "
                                "else a summary and exit 1")
     elif verb == "init":
-        parser.add_argument("--prefix", metavar="TEXT", help="make each available device named TEXT <n> slot n's row")
+        parser.add_argument("--prefix", metavar="TEXT", help="Make each available device named TEXT <n> slot n's row")
     elif verb == "release":
         parser.add_argument("--listing", metavar="PATH", help=cli.LISTING_HELP)
-        parser.add_argument("--force", action="store_true", help="required: take the lease back whoever holds it")
-        parser.add_argument("--slot", metavar="N", type=cli._whole_number(1, None), help="the slot whose lease to take back")
-        parser.add_argument("--no-shutdown", action="store_true", help="leave the lease's device running")
+        parser.add_argument("--force", action="store_true", help="Required: take the lease back whoever holds it")
+        parser.add_argument("--slot", metavar="N", type=cli._whole_number(1, None), help="The slot whose lease to take back")
+        parser.add_argument("--no-shutdown", action="store_true", help="Leave the lease's device running")
     elif verb == "reserve":
         parser.add_argument("--slot", metavar="N", type=cli._whole_number(1, None), required=True,
-                            help="the slot to reserve")
+                            help="The slot to reserve")
         parser.add_argument("--note", metavar="TEXT", type=_note,
                             help="1 to 80 characters, each from space to ~, that status shows beside the slot")
         parser.add_argument("--listing", metavar="PATH", help=cli.LISTING_HELP)
     elif verb == "unreserve":
         parser.add_argument("--slot", metavar="N", type=cli._whole_number(1, None), required=True,
-                            help="the slot whose reservation to end")
+                            help="The slot whose reservation to end")
     elif verb == "repair":
         parser.add_argument("--apply", action="store_true",
-                            help="copy the store, then save it without what it cannot read")
+                            help="Copy the store, then save it without what it cannot read")
     else:
         parser.add_argument("--listing", metavar="PATH", help=cli.LISTING_HELP)
     return parser
