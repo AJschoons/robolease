@@ -11,14 +11,25 @@ seen on one Mac, not what Apple or Google documents.
   unseen, and so do the forms of a command it reads but does not judge. Among the commands it does not refuse are
   `adb -P <port> -s <serial> shell ' ' reboot` and `shell '' reboot` in the same form, for a held
   Android phone.
+- **The guard does not judge a command inside a loop or a conditional, behind a wrapper, or named by
+  a variable.** For a session that does not hold the simulator, the guard refuses
+  `xcrun simctl boot <udid>` and allows each of `for d in 1; do xcrun simctl boot <udid>; done`,
+  `if true; then xcrun simctl boot <udid>; fi`, `nice xcrun simctl boot <udid>`,
+  `timeout 5 xcrun simctl boot <udid>` and `T=xcrun; $T simctl boot <udid>`, where a shell variable
+  holds the tool's name.
 - **State carries from one holder to the next.** RoboLease does not reset a device between leases,
   so an app or a file one holder left is there for the next.
 - **`--wait` has no cap.** A batch of requests that each wait, such as the shards of one test run,
   can between them hold most of the pool: nothing caps what waiting requests take.
 - **A physical device is leased, never managed.** RoboLease cannot create, erase, boot or shut down
   hardware.
-- **An older `robolease` cannot read a newer store.** A version from before Android phones that
-  reads a lease store holding an `android-device` lease exits 5.
+- **An older `robolease` leaves alone what it does not know.** It reads a lease store holding a
+  lease of a kind it does not know and keeps that lease: it never grants its slot, reaps it, or
+  gives it back when its owner releases.
+  A spec row of a kind it does not know is still exit 5, and so is a store, or an entry in one,
+  whose `schema` it does not know; `robolease-admin repair` leaves such a store as it is. An entry of
+  a kind it knows, with `schema` 1, that a newer version changed so that it is no longer in the
+  version-1 shape is exit 5 too, and `robolease-admin repair --apply` sets it aside.
 
 ## Simulators
 
@@ -37,8 +48,8 @@ seen on one Mac, not what Apple or Google documents.
   passcode-locked device, a device connected only by cable being unplugged while held, and whether
   the lock-state call wakes a sleeping device paired over the network. The reasons `not paired` and
   `developer mode off` rest on fields of `devicectl`'s listing never seen in those states.
-- The Claude Code adapter's guard judges `devicectl` and `xcodebuild` only. Other tools that reach
-  a device are not judged.
+- For a physical iPhone or iPad, the Claude Code adapter's guard judges `devicectl` and
+  `xcodebuild` only. Other tools that reach a physical device are not judged.
 - Which sandbox settings would let `devicectl` run in a sandboxed shell is untested.
 
 ## Android

@@ -22,11 +22,11 @@ These are the rules for changing it.
 | `robolease/runner.py` | The `run` wrapper's process side: its signals, starting the command, waiting for it while renewing, and the exit status that follows |
 | `robolease/liveness.py` | Whether a lease's owner pid is provably gone, from `kill(pid, 0)` and `ps -o lstart=` |
 | `robolease/spec.py` | Reads and validates the pool spec |
-| `robolease/store.py` | The lease store and its lock |
+| `robolease/store.py` | The lease store and its lock, and the read of each entry that finds what `robolease-admin repair` sets aside |
 | `robolease/listing.py` | Where the device listing comes from: `--listing`, a live fetch, or the listing cache |
 | `robolease/files.py` | Reading, replacing and creating the JSON files, and the one error, exit 5, for a file that cannot be read or is malformed |
 | `robolease/starter.py` | The spec `robolease-admin init` writes: rows adopted from listed devices, and the default runtime when there are none |
-| `robolease/exits.py` | The exit codes every command shares |
+| `robolease/exits.py` | The exit codes every command shares, 7 being an error no other code names |
 | `robolease/drivers/` | One module per device kind; `ios_simulator.py` reads `xcrun simctl list -j` and runs `simctl shutdown`, `create` and `delete`; `android_emulator.py` lists the AVDs in the AVD home, creates one from a system image, starts an emulator, polls it with `adb` and stops it, both tools by full path under the SDK |
 | `robolease/emulators.py` | Starting a granted emulator lease's device and stopping a released one's, outside the store's lock, with the lease's state written under it at each step |
 | `bin/` | Shims that run either command from a checkout with no install |
@@ -151,6 +151,12 @@ one entry per option on standard output, and exits 0, reading no spec, store or 
 of the line; for `run`, a `--help` after `--` is the command's. `-h` is a usage error, as on the two
 commands themselves, and so is any abbreviation of `--help`.
 
+An error no handler of a verb names is exit 7, `exits.INTERNAL_ERROR`, from either command: one
+line on standard error naming the command, `internal error` and the error's type, never its message
+and no traceback unless one is asked for. A usage error stays 2, a file that cannot be used 5, and
+a signal 128 + N. For `run`, such an error while the leases are given back after the command ended
+is that one line, and the exit status is still the command's own.
+
 `robolease-admin converge [--apply | --check] [--spec PATH]` is a dry run by default: it prints what it would
 do and creates and deletes nothing, though it still refreshes the listing cache and reaps dead
 leases. With `--apply` it creates the device a row is missing, with the row's name, model and
@@ -196,6 +202,18 @@ records unless `--no-shutdown` is given, and names who held it; a slot with no l
 reaped lease's slot, owner and reason, and exits 0. The only device it shuts down is that of a
 release cut short, below.
 
+`robolease-admin repair [--apply]` names each entry of the lease store that this version cannot
+read: its list, its place in it counted from 1, its slot when it has one, and why; it changes nothing and exits 5.
+With `--apply` it copies `leases.json` byte for byte to `leases.json.before-repair-<seconds>`, made
+only where no file is, then saves the store without those entries and exits 0. It sets aside an
+entry not in the version-1 shape, both of two leases on one slot or two tickets with one value, all
+but the earliest of several reservations on one slot, a list that is not a list, and a file that is
+not a JSON object with an integer `schema`. It keeps a lease or ticket of a kind this version does
+not know and a top-level key it does not know. A store or entry whose `schema` is an integer other
+than 1 it leaves as it is, exit 5. It takes no other option, reads no spec or listing, reaps nothing
+and touches no device. When a verb's exit 5 comes from the store's own read and `repair --apply`
+would mend it, the line names `robolease-admin repair`.
+
 `robolease-admin reserve --slot N [--note TEXT] [--spec PATH] [--listing PATH]` reserves slot N for
 the maintainer. A reservation never expires, nothing reaps it, and only
 `robolease-admin unreserve --slot N` removes it. It is a claim on the slot number, not on a device:
@@ -230,6 +248,17 @@ then frees the slot. A `release --force` of that lease's own slot takes it back 
 instead. `status` and `robolease-admin converge` leave such a lease for one of those, and
 converge never deletes its device. A `releasing` lease whose device is no longer listed is
 dropped as `vanished`, with no shutdown, by any command.
+
+The store keeps what this version does not know. A stored lease whose `kind` is 1 to 32 characters,
+a lowercase letter and then lowercase letters, digits and `-`, and is not one of the four kinds is a
+lease of a kind this version does not know: it holds its slot, and is never granted over, reaped,
+renewed, inherited or given back; its owner's `release` leaves it, says so on standard error and
+exits 0, and nothing is done to its device. `status` shows its slot `leased`, unless the slot is
+reserved, missing or ambiguous, with `lease_kind` in `status --json`.
+`robolease-admin release --force --slot N` removes it and touches no device. A ticket of such a kind
+holds back no request, and expires when unpolled for 30 seconds as any ticket does; a top-level key
+the store does not know is written back with its value. A `kind` outside that form is exit 5, and so is a `schema`
+other than 1 on the store or on any entry.
 
 `robolease run [--kind KIND] [--devices N] [--runtime R] [--wait SECONDS] [--ttl SECONDS] [--no-shutdown]
 [--spec PATH] [--listing PATH] -- command [argument…]` leases N pool devices, 1 by default, to the wrapper and

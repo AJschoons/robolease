@@ -8,6 +8,7 @@ import signal
 import subprocess
 import unittest
 
+from robolease import exits
 from tests.lease_harness import (OWNER, PYTHON, QUICK_POLL, ROOT, TIMEOUT, LeaseTestCase, lease, row,
                                  run_owner, sim)
 
@@ -96,9 +97,6 @@ SIGNALLED_AFTER_RETURN = (
     "os.kill(os.getpid(), signal.SIGTERM)\n"
     "sys.exit(status)\n"
 )
-RAISED_STATUS = 70
-
-
 class SignalAfterARefusal(WaitingOnAFullPool):
 
     def signalled_after_return(self, verb, *args, spec=None, cwd=None, is_cwd_gone=False):
@@ -163,7 +161,8 @@ class SignalAfterARefusal(WaitingOnAFullPool):
     def test_the_verbs_own_error_is_the_last_word__for_sigterm_after_a_run_whose_folder_was_removed(self):
         """an error neither a refusal nor an unreadable file — here the run's working folder is gone
         when it asks for the folder to record — also ends the wait, so a signal after it is let go and
-        the error is what the process reports, not a second traceback from the signal"""
+        the error is what the process reports, as an internal error's one line and exit 7, not a
+        second traceback from the signal (030 R1)"""
         command, marker = self.given_never_started_command()
         folder = self.given_folder("removed")
         listing = self.given_listing_file([sim("Example Sim 1", 1)])
@@ -171,8 +170,9 @@ class SignalAfterARefusal(WaitingOnAFullPool):
         result = self.signalled_after_return("run", "--listing", str(listing), "--", *command,
                                              cwd=folder, is_cwd_gone=True)
 
-        self.assertEqual((RAISED_STATUS, True, False),
-                         (result.returncode, "raised FileNotFoundError" in result.stderr, "Interrupted" in result.stderr))
+        self.assertEqual((exits.INTERNAL_ERROR, True, False),
+                         (result.returncode, "robolease run: internal error: FileNotFoundError" in result.stderr,
+                          "Interrupted" in result.stderr))
         self.assertEqual((False, [self.held], []), (marker.exists(), self.stored_leases(), self.stored_tickets()))
 
 

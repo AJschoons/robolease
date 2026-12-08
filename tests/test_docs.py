@@ -72,7 +72,7 @@ FENCES = {
         Run(exits.UNREADABLE_STATE),  # a spec with two rows of one name
     ),
     CLI: (
-        Run(7),  # run exits with its command's status
+        Run(9),  # run exits with its command's status
     ),
     PHYSICAL: (
         Run(),  # an iPhone row, leased by kind, then released
@@ -297,7 +297,7 @@ class CliFences(PageFences):
         return env
 
     def test_run_exits_with_its_commands_status__after_printing_the_slot(self):
-        """the command sees `ROBOLEASE_SLOTS` as `1` and its exit 7 is `run`'s — what the page says it prints and exits"""
+        """the command sees `ROBOLEASE_SLOTS` as `1` and its exit 9 is `run`'s — what the page says it prints and exits"""
         result = self.run_fence(0)
 
         self.assertEqual("slot 1\n", result.stdout)
@@ -504,11 +504,11 @@ class ReferenceIsComplete(unittest.TestCase):
         self.assertEqual([], [kind for kind in spec.KINDS if "`%s`" % kind not in text])
 
     def test_has_a_row_for_every_exit_code(self):
-        """the exit-code table has a row for each code `robolease/exits.py` names and for converge's 1 — an agent acts on the code"""
+        """the exit-code table has a row for every integer `robolease/exits.py` defines and for converge's 1, so a code added without a row fails here — an agent acts on the code (U1 Pages (2); D3)"""
         text = sections(CLI)["## Exit codes"]
-        codes = [exits.OK, exits.USAGE, exits.NOTHING_LEASABLE, exits.NO_POOL, exits.UNREADABLE_STATE,
-                 exits.DEVICE_NOT_STARTED, admin.NOT_CONVERGED]
+        codes = sorted({value for value in vars(exits).values() if type(value) is int} | {admin.NOT_CONVERGED})
 
+        self.assertIn(exits.UNREADABLE_STATE, codes)
         self.assertEqual([], [code for code in codes if "| `%d` |" % code not in text])
 
     def test_names_every_variable_the_commands_read_or_set(self):

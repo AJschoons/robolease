@@ -54,6 +54,7 @@ the install, launch and terminate pre-authorization was not run.
 Every `robolease-029-phone-server-guard` row of §5 verified on 2026-12-06 on a branch based at
 97a2e6c.
 Every `robolease-009-release` row of §5 verified on 2026-12-07 on a branch based at 6993d42.
+Every `robolease-030-store-hardening` row of §5 verified on 2026-12-08 on a branch based at 3b411e0.
 
 ## 1 · Identity
 
@@ -321,6 +322,13 @@ adds its row:
 | The instructions for a physical Android device, by token | `/usr/bin/python3 -m unittest tests.test_android_device_instructions` | `robolease-014-android-device-lease` |
 | Held-out examples for the guard on an Android phone | `/usr/bin/python3 -m unittest tests.test_android_device_held_out` | `robolease-014-android-device-lease` |
 | The guard: a held phone's words past `wait-for-`, behind `shell` options, `exec-out` and `exec-in`; the `emulator` start refusal on a pool with no emulator slot | `/usr/bin/python3 -m unittest tests.test_guard_android_device_words` | `robolease-029-phone-server-guard` |
+| An error no handler names: one line and exit 7, the debug traceback, `run`'s give-back, and the exits kept | `/usr/bin/python3 -m unittest tests.test_internal_error` | `robolease-030-store-hardening` |
+| A lease of a kind this version does not know: kept, holding its slot, never reaped, inherited or given back by its owner, removed by `release --force`; the kind form | `/usr/bin/python3 -m unittest tests.test_unknown_kind_lease` | `robolease-030-store-hardening` |
+| `status` for a slot such a lease holds: `leased`, `lease_kind`, nothing else of the lease | `/usr/bin/python3 -m unittest tests.test_unknown_kind_status` | `robolease-030-store-hardening` |
+| A top-level key and a ticket of a kind this version does not know are kept | `/usr/bin/python3 -m unittest tests.test_unknown_store_entries` | `robolease-030-store-hardening` |
+| The pages on what this version does not know | `/usr/bin/python3 -m unittest tests.test_unknown_kind_pages` | `robolease-030-store-hardening` |
+| `robolease-admin repair`: the dry run, `--apply`'s copy and save, what it sets aside and keeps, a newer store left alone, and the exit-5 line that names it | `/usr/bin/python3 -m unittest tests.test_repair` | `robolease-030-store-hardening` |
+| The pages on `repair`, the exit-5 rule, and the guard's loop, wrapper and variable gaps | `/usr/bin/python3 -m unittest tests.test_repair_pages` | `robolease-030-store-hardening` |
 | Personal-details check, whole tree | `/usr/bin/python3 tools/check_personal_details.py`; the runner also runs it with `--commits main..HEAD` | `robolease-000-bootstrap` |
 
 - **Verdict lines**: `Ran N tests in …` then `OK`, or `FAILED (failures=F, errors=E)`; exit code

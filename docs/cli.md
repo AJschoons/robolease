@@ -28,8 +28,9 @@ What most verbs share:
   `ROBOLEASE_STATE_DIR`, else `~/.local/state/robolease`.
 - An owner is 1 to 128 characters from `A-Z a-z 0-9 . _ : -`. `--owner` names it, else
   `ROBOLEASE_OWNER`.
-- Every verb but `rules`, `init`, `unreserve` and `run --devices 0` reaps the leases whose holders
-  are gone (below) when it reaches the store; a request refused for want of a pool exits first.
+- Every verb but `rules`, `init`, `unreserve`, `repair` and `run --devices 0` reaps the leases whose
+  holders are gone (below) when it reaches the store; a request refused for want of a pool exits
+  first.
 
 ## `robolease acquire`
 
@@ -38,7 +39,8 @@ same owner renews the lease it holds and prints it again; a lease on a slot mark
 renewed only by asking for its slot. An owner holding a simulator that asks with a `--runtime` its
 simulator is not on moves instead: it is granted a simulator on that runtime and gives up the old
 lease, whose simulator is left running. When no simulator on that runtime is free, it exits 3 and
-keeps the lease it holds.
+keeps the lease it holds; with `--wait`, it first waits in the queue for one, and exits 3 when the
+wait ends with none free.
 
 ```
 robolease acquire [--spec PATH] [--listing PATH] [--owner OWNER] [--runtime RUNTIME] [--wait SECONDS]
@@ -124,13 +126,13 @@ Once the command has started, `run` exits with the command's own exit status, 12
 killed it. `SIGINT`, `SIGTERM` and `SIGHUP` are passed on to the command. A command that is not
 found is exit 127, and one that cannot be run is exit 126. A signal that arrives before the command
 starts ends the run with 128 + N. Otherwise a run that does not start its command exits as `acquire`
-does: 2, 3, 4, 5 or 6.
+does: 2, 3, 4, 5, 6 or 7.
 
 ```sh
-robolease run -- sh -c 'echo "slot $ROBOLEASE_SLOTS"; exit 7'
+robolease run -- sh -c 'echo "slot $ROBOLEASE_SLOTS"; exit 9'
 ```
 
-With slot 1 leased to it, that command prints `slot 1`, and `run` exits 7.
+With slot 1 leased to it, that command prints `slot 1`, and `run` exits 9.
 
 ## `robolease release`
 
@@ -150,6 +152,10 @@ robolease release [--spec PATH] [--listing PATH] [--owner OWNER] [--slot N] [--n
 A simulator is shut down, and an emulator is stopped, saving its snapshot first. A physical device
 is left as it is: what its holder installed or started on it stays. A reservation stays. An owner
 with no lease is exit 0, and so is a release with no spec, which gives back what the store holds.
+
+A lease of a kind this version does not know is not given back:
+`release` leaves it held, says so in one line on standard error, and exits 0.
+`robolease-admin release --force --slot N` removes it.
 
 ## `robolease status`
 
@@ -177,7 +183,10 @@ where the simulator listing came from: `simctl`, `cache`, `flag` for `--listing`
 `slots` has `slot`, `kind`, `name`, `model`, `runtime`, `state`, `device_id`, `booted`, `owner`,
 `folder` (the last part of the holder's folder), `evidence`, `note`, `reserved_at`, `serial` and
 `adb_server_port`, `null` where they have no value; a physical device's has `reason` too, and a slot
-marked `on_request` has `"on_request": true`. Each of `reaped` has `slot`, `owner` and `reason`.
+marked `on_request` has `"on_request": true`. A slot held by a lease of a kind this version does
+not know is `leased`, or `reserved`, `missing` or `ambiguous` as for any slot; when `leased` it shows
+that lease's `owner`, `folder` and `evidence` and has `lease_kind`, the lease's kind, and its
+`serial` and `adb_server_port` are `null`. Each of `reaped` has `slot`, `owner` and `reason`.
 Each of `waiting` has `owner`, `devices`, `runtime`, `queued_at`, `kind` and `slot`.
 
 `status` exits 4 when there is no spec, or when it finds none of the spec's simulators and
@@ -257,7 +266,8 @@ robolease-admin release --force --slot N [--spec PATH] [--listing PATH] [--no-sh
 
 `--force` and `--slot N` are both required. The lease's device is shut down unless `--no-shutdown`
 is given, which is refused for an `android-emulator` slot. A slot with no lease is exit 0. A
-reservation stays.
+reservation stays. A lease of a kind this version does not know is removed and no device is touched;
+the command says so.
 
 ## `robolease-admin reap`
 
@@ -266,6 +276,31 @@ Reaps as every command does, and prints each reaped lease's slot, owner and reas
 ```
 robolease-admin reap [--spec PATH] [--listing PATH]
 ```
+
+## `robolease-admin repair`
+
+Names what in the lease store this version cannot read, and with `--apply` sets it aside.
+
+```
+robolease-admin repair [--apply]
+```
+
+Without `--apply` it prints one line for each entry it would set aside: its list, its place in that
+list counted from 1, its slot when it has one, and why. It changes nothing and exits 5. With `--apply` it first copies
+`leases.json` byte for byte to `leases.json.before-repair-<seconds>` beside it, then saves the store
+without those entries, prints the copy's path and each entry set aside, and exits 0. A copy's name
+that is already taken, or a copy that cannot be made, is exit 5 with the store left as it was.
+
+It sets aside a lease, ticket or reservation that is not in the shape this version reads, both leases
+on a slot that two leases name, both tickets that share one value, and of two reservations on one
+slot the later one. A list that is not a list is set aside whole, and so is a file that is not a JSON
+object or has no `schema` it can read; the store then starts empty. It keeps every sound entry in
+its place, a lease or ticket of a kind this version does not know, and a top-level key it does not
+know. A device whose lease is set aside is left as it is: `repair` runs no device command.
+
+A store, or an entry in one, whose `schema` is a whole number other than 1 was written by a newer
+version: `repair` leaves the store as it is, makes no copy, and exits 5. With nothing to set aside, or
+no store, it says so and exits 0. It reads no spec and no listing, and reaps nothing.
 
 ## `robolease-admin reserve` and `robolease-admin unreserve`
 
@@ -291,10 +326,13 @@ no spec is exit 4.
 | `2` | A usage error: an option the verb does not take, a value out of its form, two options that do not go together, or a slot the spec has no row for |
 | `3` | No device can be leased for the request now (`acquire`, `run`); a slot with a lease (`reserve`) |
 | `4` | No pool: no spec, no device of the spec listed, no row of a requested physical kind, or a device listing that cannot be read |
-| `5` | A file cannot be used: the spec, the store or a listing is malformed or unreadable, or `init` finds a file in its way. The file is left as it was |
+| `5` | A file cannot be used: the spec, the store or a listing is malformed or unreadable, or `init` finds a file in its way. The file is left as it was. When `robolease-admin repair` can mend the store, the line names it |
 | `6` | An emulator did not start (`acquire`, `run`) |
+| `7` | An internal error: something went wrong that no other code names. One line names the command and the error's type |
 
-`run` exits with its command's status once the command has started.
+From `run`, 7 is the wrapper's own only before its command starts or while it runs. Once the command
+has ended, `run` exits with the command's status, and a command may itself exit 7; an internal error
+while the leases are given back is then one line on standard error.
 
 ## Environment
 
@@ -303,6 +341,7 @@ no spec is exit 4.
 | `ROBOLEASE_SPEC` | both commands | The spec's path, when `--spec` is not given |
 | `ROBOLEASE_OWNER` | `acquire`, `release` | The owner, when `--owner` is not given |
 | `ROBOLEASE_STATE_DIR` | both commands | The state directory |
+| `ROBOLEASE_DEBUG` | both commands | Any non-empty value, `0` included, prints an internal error's Python traceback in place of its one line |
 | `ANDROID_HOME`, `ANDROID_SDK_ROOT` | a command on a spec with an `android-emulator` row | The SDK, in that order; else `~/Library/Android/sdk` |
 | `ANDROID_AVD_HOME`, `ANDROID_USER_HOME` | a command on a spec with an `android-emulator` row | The AVD home, as [`spec.md`](spec.md#android-emulator) says |
 

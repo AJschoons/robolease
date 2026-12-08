@@ -14,6 +14,7 @@ VERB_WORDS = (
     ("init", ("write a starter spec where none is; --prefix TEXT adopts devices named TEXT <n>",)),
     ("release", ("with --force --slot N, take slot N's lease back from whoever holds it",)),
     ("reap", ("drop the leases whose holders are gone, finish the releases cut short, and say which",)),
+    ("repair", ("set aside the store's broken entries after copying it; a dry run without --apply",)),
     ("reserve", ("with --slot N [--note TEXT], keep slot N from every request until it is unreserved",)),
     ("unreserve", ("with --slot N, end slot N's reservation",)),
 )
@@ -23,6 +24,7 @@ SUMMARY = cli.verb_summary("Manage the device pool RoboLease leases from.", VERB
 VERBS = tuple(verb for verb, _ in VERB_WORDS)
 UNRESERVE_COMMAND = "robolease-admin unreserve"
 FORCE_RELEASE_COMMAND = "robolease-admin release --force"
+REPAIR_COMMAND = cli.REPAIR_COMMAND
 INIT_COMMAND = "robolease-admin init"
 CONVERGE_COMMAND = "robolease-admin converge"
 NOT_CONVERGED = 1
@@ -49,7 +51,7 @@ class _Parser(argparse.ArgumentParser):
 
 def _parser(verb):
     parser = cli.new_parser(_Parser, PROG, verb, VERB_WORDS)
-    if verb != "unreserve":
+    if verb not in ("unreserve", "repair"):
         parser.add_argument("--spec", metavar="PATH",
                             help="the pool spec; else ROBOLEASE_SPEC, else %s" % cli.DEFAULT_SPEC)
     if verb == "converge":
@@ -74,6 +76,9 @@ def _parser(verb):
     elif verb == "unreserve":
         parser.add_argument("--slot", metavar="N", type=cli._whole_number(1, None), required=True,
                             help="the slot whose reservation to end")
+    elif verb == "repair":
+        parser.add_argument("--apply", action="store_true",
+                            help="copy the store, then save it without what it cannot read")
     else:
         parser.add_argument("--listing", metavar="PATH", help=cli.LISTING_HELP)
     return parser
@@ -111,14 +116,19 @@ def _run_verb(verb, args):
             return reserve(options)
         if verb == "unreserve":
             return unreserve(options)
+        if verb == "repair":
+            return repair(options)
         return reap(options)
     except UsageError as error:
         sys.stderr.write(parser.format_usage())
         sys.stderr.write("%s: %s\n" % (parser.prog, error))
         return exits.USAGE
     except files.Unreadable as error:
-        sys.stderr.write("%s: cannot use %s. It is left as it was.\n" % (parser.prog, error))
+        cli.report_unreadable(parser.prog, error)
         return exits.UNREADABLE_STATE
+    except Exception as error:
+        cli.report_internal_error(parser.prog, error)
+        return exits.INTERNAL_ERROR
 
 
 def converge_pool(options):
@@ -385,17 +395,21 @@ def force_release(options):
         for lease in chosen:
             locked_store.leases.remove(lease)
         reaped, dropped, abandoned = cli.tidy(slots, locked_store, moment, None, True)
-        if not options.no_shutdown:
-            for lease in [one for one in chosen if one["kind"] not in cli.HARDWARE_KINDS]:
-                lease.update(state=broker.RELEASING, releasing_at=moment)
-                locked_store.leases.append(lease)
+        stopped = [] if options.no_shutdown else [one for one in chosen if one["kind"] not in cli.HARDWARE_KINDS
+                                                   and not broker.is_unknown_kind(one)]
+        for lease in stopped:
+            lease.update(state=broker.RELEASING, releasing_at=moment)
+            locked_store.leases.append(lease)
         if chosen or reaped or dropped:
             locked_store.save()
-    cli.shut_down_in_turn(cli.in_slot_order(([] if options.no_shutdown else chosen) + abandoned), [])
+    cli.shut_down_in_turn(cli.in_slot_order(stopped + abandoned), [])
     if not chosen:
         print("Slot %d has no lease; nothing was released." % options.slot)
     for lease in chosen:
         print("Took slot %d back from %s." % (options.slot, owner_text(lease["owner"])))
+        if broker.is_unknown_kind(lease):
+            print("Its lease was of the kind %s, which this version does not know; no device was touched."
+                  % lease["kind"])
     if is_reserved:
         print("Slot %d stays reserved; %s --slot %d ends the reservation." % (options.slot, UNRESERVE_COMMAND, options.slot))
     return exits.OK
@@ -485,6 +499,53 @@ def unreserve(options):
         return exits.OK
     print("Slot %d is no longer reserved." % options.slot)
     return exits.OK
+
+
+def repair(options):
+    """Names each part of the store this version cannot read; with --apply, copies the store byte
+    for byte and saves it without them. Reads no spec and no listing, reaps nothing and touches no
+    device. A store a newer version wrote is left alone, exit 5."""
+    with store.lock(cli.state_dir()):
+        path = os.path.join(cli.state_dir(), store.STORE_NAME)
+        data = files.read_bytes(path)
+        if data is None:
+            print("%s: there is no lease store at %s; nothing needs repair." % (REPAIR_COMMAND, path))
+            return exits.OK
+        found = store.examine(path, data)
+        if found.newer is not None:
+            sys.stderr.write("%s: %s was written by a newer version of RoboLease; it is left as it was.\n"
+                             % (REPAIR_COMMAND, path))
+            return exits.UNREADABLE_STATE
+        if not found.set_aside:
+            print("%s: %s needs no repair." % (REPAIR_COMMAND, path))
+            return exits.OK
+        if not options.apply:
+            print("%s: %s cannot be used. With --apply, this would be set aside:" % (REPAIR_COMMAND, path))
+            print_set_aside(found.set_aside)
+            return exits.UNREADABLE_STATE
+        copy = "%s.before-repair-%d" % (path, cli.now())
+        try:
+            files.create_bytes(copy, data)
+        except files.Unreadable as error:
+            sys.stderr.write("%s: cannot make the copy %s. The store is left as it was.\n" % (REPAIR_COMMAND, error))
+            return exits.UNREADABLE_STATE
+        store.Store(cli.state_dir(), found.leases, found.waiters, found.reservations, found.other_keys).save()
+    print("%s: copied %s to %s, then saved it without:" % (REPAIR_COMMAND, path, copy))
+    print_set_aside(found.set_aside)
+    return exits.OK
+
+
+def print_set_aside(set_aside):
+    """One line per part set aside, built from the list's name, its place, its slot and a fixed reason."""
+    for aside in set_aside:
+        if aside.list_name is None:
+            where = "the whole file"
+        elif aside.place is None:
+            where = "%s, the whole list" % aside.list_name
+        else:
+            where = "%s, place %d%s" % (aside.list_name, aside.place,
+                                         "" if aside.slot is None else ", slot %d" % aside.slot)
+        print("  %s: %s" % (where, aside.reason))
 
 
 def owner_text(owner):

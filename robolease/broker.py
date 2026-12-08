@@ -6,6 +6,7 @@ import os
 import re
 
 from robolease.files import is_integer
+from robolease.spec import KINDS
 
 LEASE_SCHEMA = 1
 TICKET_SCHEMA = 1
@@ -43,6 +44,7 @@ OWNER_FORM = re.compile(r"[A-Za-z0-9._:-]{1,128}")
 STARTED_FORM = re.compile(r"[A-Za-z0-9 :]{1,64}")  # what `ps -o lstart=` prints in the C locale
 RUNTIME_FORM = re.compile(r"[A-Za-z0-9 ._-]{1,64}")
 TICKET_FORM = re.compile(r"[A-Za-z0-9-]{1,64}")
+KIND_FORM = re.compile(r"[a-z][a-z0-9-]{0,31}")
 NOTE_FORM = re.compile(r"[ -~]{1,80}")
 UNSAFE_IN_FOLDER = re.compile(r"[^A-Za-z0-9._-]")
 UNREADABLE_FOLDER = "?"
@@ -161,6 +163,8 @@ def state_of(slot, leases):
     lease = lease_of(slot, leases)
     if lease is None:
         return FREE
+    if is_unknown_kind(lease):
+        return LEASED
     return {RELEASING: RELEASING, STARTING: STARTING}.get(lease["state"], LEASED)
 
 
@@ -192,6 +196,16 @@ def is_lease(value):
         return False
     return (value["schema"] == LEASE_SCHEMA and is_settled and is_owner(value["owner"])
             and is_evidence(value.get("evidence")))
+
+
+def is_kind(value):
+    return isinstance(value, str) and KIND_FORM.fullmatch(value) is not None
+
+
+def is_unknown_kind(entry):
+    """Whether a stored lease or ticket is of a kind in the kind form that this version does not
+    know: it holds its place and is otherwise left as it is."""
+    return entry.get("kind") not in KINDS and is_kind(entry.get("kind"))
 
 
 def is_owner(text):
@@ -324,7 +338,9 @@ def reason_to_reap(lease, slots, now, owner_is_gone, spared_owner, start_abandon
     """Why `lease` is reaped, or None. Only a listing of the lease's own kind shows it vanished; a
     hardware lease never vanishes, its device going being its holder's to see; and a releasing lease
     whose emulator may be running is never vanished: its release, or the one that finishes it once
-    abandoned, stops that emulator."""
+    abandoned, stops that emulator. A lease of a kind this version does not know is never reaped."""
+    if is_unknown_kind(lease):
+        return None
     own_kind = of_kind(slots, lease["kind"])
     is_releasing_a_process = lease["state"] == RELEASING and may_be_running(lease, owner_is_gone)
     is_hardware_kind = any(is_hardware(slot.row) for slot in own_kind)
@@ -512,11 +528,13 @@ def held_leases(leases, owner, slot):
 def inherit(leases, owner, evidence):
     """Rewrites to `owner` the `owner` of every held lease of another owner whose evidence is pid
     evidence for the same process as `evidence`, and nothing else of it; returns those leases.
-    Time-limit `evidence` proves no process and inherits nothing."""
+    Time-limit `evidence` proves no process and inherits nothing, and a lease of a kind this version
+    does not know is never inherited."""
     if evidence["type"] != PID_EVIDENCE:
         return []
     inherited = [lease for lease in leases
-                 if lease["state"] == HELD and lease["owner"] != owner and is_same_process(lease["evidence"], evidence)]
+                 if lease["state"] == HELD and lease["owner"] != owner and not is_unknown_kind(lease)
+                 and is_same_process(lease["evidence"], evidence)]
     for lease in inherited:
         lease["owner"] = owner
     return inherited
@@ -575,15 +593,28 @@ def waiting_entry(ticket, default_kind):
 
 
 def slot_entry(slot, leases, is_gone):
+    """A slot's `status --json` entry. A lease of a kind this version does not know shows its owner,
+    folder and evidence and its kind as `lease_kind`; nothing else of it is read."""
     state = state_of(slot, leases)
     lease = lease_of(slot, leases) if state in (LEASED, RELEASING, STARTING) else None
+    known = None if lease is None or is_unknown_kind(lease) else lease
     if is_hardware(slot.row):
-        return hardware_entry(slot, state, lease)
+        entry = hardware_entry(slot, state, lease, known)
+    else:
+        entry = listed_entry(slot, state, lease, known, is_gone)
+    if lease is not None and known is None:
+        entry["lease_kind"] = lease["kind"]
+    return entry
+
+
+def listed_entry(slot, state, lease, known, is_gone):
+    """A simulator or emulator slot's entry; `known` is `lease` when it is of a kind this version
+    knows, else None."""
     device = device_of(slot)
-    reaches = lease is not None and lease["state"] in (HELD, RELEASING) and "serial" in lease
+    reaches = known is not None and known["state"] in (HELD, RELEASING) and "serial" in known
     booted = None if device is None else device.booted
     if device is not None and slot.row.console_port is not None:
-        emulator = None if lease is None or lease["state"] != HELD else lease["emulator"]
+        emulator = None if known is None or known["state"] != HELD else known["emulator"]
         booted = emulator is not None and not is_gone(emulator["pid"], emulator["started"])
     entry = {
         "slot": slot.row.slot,
@@ -599,17 +630,18 @@ def slot_entry(slot, leases, is_gone):
         "evidence": None if lease is None else lease["evidence"],
         "note": None if slot.reservation is None else slot.reservation["note"],
         "reserved_at": None if slot.reservation is None else slot.reservation["reserved_at"],
-        "serial": lease["serial"] if reaches else None,
-        "adb_server_port": lease["adb_server_port"] if reaches else None,
+        "serial": known["serial"] if reaches else None,
+        "adb_server_port": known["adb_server_port"] if reaches else None,
     }
     if slot.row.on_request:
         entry["on_request"] = True
     return entry
 
 
-def hardware_entry(slot, state, lease):
+def hardware_entry(slot, state, lease, known):
     """A hardware slot's `status --json` entry: the simulator's keys, those it has no value for
-    null, and `reason`; `serial` and `adb_server_port` while a lease that records them holds it."""
+    null, and `reason`; `serial` and `adb_server_port` while a lease of a kind this version knows
+    (`known`) records them."""
     return {
         "slot": slot.row.slot,
         "kind": slot.row.kind,
@@ -625,6 +657,6 @@ def hardware_entry(slot, state, lease):
         "evidence": None if lease is None else lease["evidence"],
         "note": None if slot.reservation is None else slot.reservation["note"],
         "reserved_at": None if slot.reservation is None else slot.reservation["reserved_at"],
-        "serial": None if lease is None else lease.get("serial"),
-        "adb_server_port": None if lease is None else lease.get("adb_server_port"),
+        "serial": None if known is None else known.get("serial"),
+        "adb_server_port": None if known is None else known.get("adb_server_port"),
     }

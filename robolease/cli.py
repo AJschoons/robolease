@@ -7,6 +7,7 @@ import os
 import re
 import sys
 import time
+import traceback
 
 from robolease import _entry, broker, emulators, exits, files, listing, liveness, runner, spec, store
 from robolease.drivers import android_device, android_emulator, ios_device, ios_simulator
@@ -110,14 +111,21 @@ When acquire or run exits non-zero
   physical device finds no physical device in the spec or could not reach the device service,
   or a request for an Android phone finds none in the spec or could not read the adb server on
   port 5037. Use no device you do not hold, and tell the person.
+  Exit 5: the lease store or the pool spec cannot be used. When the line names
+  robolease-admin repair, that command is the maintainer's to run. Use no device you do not hold,
+  and tell the person.
   Exit 6: the emulator did not start, and no lease is left. A sandboxed shell cannot start
   one: ask the person to run the command outside the sandbox, and do not retry it there.
+  Exit 7: an internal error in robolease itself. Use no device you do not hold, and
+  tell the person.
 
 robolease-admin is the maintainer's command, not an agent's."""
 
 OWNER_VARIABLE = "ROBOLEASE_OWNER"
 SPEC_VARIABLE = "ROBOLEASE_SPEC"
 STATE_VARIABLE = "ROBOLEASE_STATE_DIR"
+DEBUG_VARIABLE = "ROBOLEASE_DEBUG"
+REPAIR_COMMAND = "robolease-admin repair"
 DEFAULT_SPEC = "~/.config/robolease/pool.json"
 DEFAULT_STATE_DIR = "~/.local/state/robolease"
 CLOCK_SEAM = "_ROBOLEASE_NOW"
@@ -318,10 +326,30 @@ def _run_verb(verb, args):
         sys.stderr.write("%s: %s\n" % (parser.prog, error))
         return exits.USAGE
     except files.Unreadable as error:
-        sys.stderr.write("%s: cannot use %s. It is left as it was.\n" % (parser.prog, error))
+        report_unreadable(parser.prog, error)
         return exits.UNREADABLE_STATE
     except runner.Interrupted as interrupted:
         return runner.signalled_status(interrupted.number)
+    except Exception as error:
+        report_internal_error(parser.prog, error)
+        return exits.INTERNAL_ERROR
+
+
+def report_unreadable(prog, error):
+    """Exit 5's line: the file and its problem; for a store `repair --apply` would mend, the verb."""
+    cure = " %s names what it cannot read; with --apply it sets that aside." % REPAIR_COMMAND
+    sys.stderr.write("%s: cannot use %s. It is left as it was.%s\n"
+                     % (prog, error, cure if isinstance(error, store.Broken) else ""))
+
+
+def report_internal_error(prog, error):
+    """An error no handler names: one line naming `prog` and the error's type, never its message,
+    which may hold any text; the traceback in its place when the debug variable is not empty.
+    Called inside the `except` block that caught `error`."""
+    if os.environ.get(DEBUG_VARIABLE):
+        traceback.print_exc()
+    else:
+        sys.stderr.write("%s: internal error: %s\n" % (prog, type(error).__name__))
 
 
 def spec_path(flag):
@@ -793,6 +821,8 @@ def release(options):
     supplied = None if pool_spec is None or options.listing is None else listing.supplied(options.listing)
     with store.locked(state_dir()) as locked_store:
         chosen = broker.held_leases(locked_store.leases, owner, options.slot)
+        kept = [lease for lease in chosen if broker.is_unknown_kind(lease)]
+        chosen = [lease for lease in chosen if not broker.is_unknown_kind(lease)]
         if options.keep_pid_evidence:
             chosen = [lease for lease in chosen if lease["evidence"]["type"] == broker.TIME_LIMIT_EVIDENCE]
         refuse_misplaced([] if pool_spec is None else pool_spec.rows, locked_store)
@@ -818,6 +848,10 @@ def release(options):
             locked_store.save()
         remaining = [copy for copy in releasing_copies(locked_store.leases, marked) if copy is not None]
     shut_down_in_turn(in_slot_order(remaining + abandoned), [])
+    for lease in kept:
+        sys.stderr.write("robolease release: slot %d's lease is of the kind %s, which this version does not know; "
+                         "it was left held. robolease-admin release --force --slot %d removes it.\n"
+                         % (lease["slot"], lease["kind"], lease["slot"]))
     return exits.OK
 
 
@@ -1046,6 +1080,10 @@ def give_back(granted, is_without_shutdown):
             shut_down_in_turn(chosen, [])
     except files.Unreadable as error:
         sys.stderr.write("%s run: could not give back its leases: %s\n" % (PROG, error))
+    except runner.Interrupted:
+        raise
+    except Exception as error:
+        report_internal_error("%s run" % PROG, error)
 
 
 def rules():
@@ -1135,11 +1173,18 @@ def status_line(entry):
     if entry["owner"] is not None:
         parts.append("%s (%s)" % (entry["owner"], entry["folder"]))
         parts.append(evidence_text(entry["evidence"]))
-    if entry["reserved_at"] is not None:
-        if entry["note"] is not None:
-            parts.append(entry["note"])
-        parts.append("reserved at %s" % time.strftime("%Y-%m-%d %H:%M", time.localtime(entry["reserved_at"])))
-    return "  ".join(parts)
+    return "  ".join(parts + lease_kind_parts(entry) + reservation_parts(entry))
+
+
+def lease_kind_parts(entry):
+    return ["a %s lease" % entry["lease_kind"]] if "lease_kind" in entry else []
+
+
+def reservation_parts(entry):
+    if entry["reserved_at"] is None:
+        return []
+    return ([] if entry["note"] is None else [entry["note"]]) + [
+        "reserved at %s" % time.strftime("%Y-%m-%d %H:%M", time.localtime(entry["reserved_at"]))]
 
 
 def hardware_status_line(entry):
@@ -1150,11 +1195,7 @@ def hardware_status_line(entry):
     if entry["owner"] is not None:
         parts.append("%s (%s)" % (entry["owner"], entry["folder"]))
         parts.append(evidence_text(entry["evidence"]))
-    if entry["reserved_at"] is not None:
-        if entry["note"] is not None:
-            parts.append(entry["note"])
-        parts.append("reserved at %s" % time.strftime("%Y-%m-%d %H:%M", time.localtime(entry["reserved_at"])))
-    return "  ".join(parts)
+    return "  ".join(parts + lease_kind_parts(entry) + reservation_parts(entry))
 
 
 def evidence_text(evidence):

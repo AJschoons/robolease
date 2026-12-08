@@ -30,6 +30,8 @@ ADMIN_OPTIONS = {
     "init": ("--spec", "--prefix"),
     "release": ("--spec", "--listing", "--force", "--slot", "--no-shutdown"),
     "reap": ("--spec", "--listing"),
+    # R11: `repair` takes `--apply` and no other option, no `--spec`, no `--listing`.
+    "repair": ("--apply",),
     "reserve": ("--spec", "--slot", "--note", "--listing"),
     "unreserve": ("--slot",),
 }
@@ -60,6 +62,7 @@ verbs:
   init      write a starter spec where none is; --prefix TEXT adopts devices named TEXT <n>
   release   with --force --slot N, take slot N's lease back from whoever holds it
   reap      drop the leases whose holders are gone, finish the releases cut short, and say which
+  repair    set aside the store's broken entries after copying it; a dry run without --apply
   reserve   with --slot N [--note TEXT], keep slot N from every request until it is unreserved
   unreserve with --slot N, end slot N's reservation
 

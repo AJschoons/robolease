@@ -10,18 +10,26 @@ class Unreadable(Exception):
     def __init__(self, path, problem):
         super().__init__("%s: %s" % (path, problem))
         self.path = path
+        self.problem = problem
 
 
 def read_object(path):
     """The JSON object at `path`, or None when no file is there."""
+    data = read_bytes(path)
+    if data is None:
+        return None
+    return parse_object(path, data)
+
+
+def read_bytes(path):
+    """The bytes at `path`, or None when no file is there."""
     try:
         with open(path, "rb") as f:
-            data = f.read()
+            return f.read()
     except FileNotFoundError:
         return None
     except OSError as error:
         raise Unreadable(path, error.strerror or type(error).__name__) from None
-    return parse_object(path, data)
 
 
 def parse_object(path, data):
@@ -68,7 +76,12 @@ def replace_whole(path, document):
 
 
 def create_whole(path, document):
-    """Writes `document` at `path` only where no file is, making its directory when missing. It is
+    """Writes `document` at `path` only where no file is, as `create_bytes` does."""
+    create_bytes(path, (json.dumps(document, indent=2) + "\n").encode("utf-8"))
+
+
+def create_bytes(path, data):
+    """Writes `data` at `path` only where no file is, making its directory when missing. It is
     written beside `path` and linked into place, so a reader never sees a part, and a file that
     appears meanwhile is left as it is and raises `Unreadable` naming `path`."""
     partial = "%s.%d.tmp" % (path, os.getpid())
@@ -77,9 +90,8 @@ def create_whole(path, document):
     except OSError as error:
         raise Unreadable(path, error.strerror or type(error).__name__) from None
     try:
-        with open(partial, "w", encoding="utf-8") as f:
-            json.dump(document, f, indent=2)
-            f.write("\n")
+        with open(partial, "wb") as f:
+            f.write(data)
             f.flush()
             os.fsync(f.fileno())
         os.link(partial, path)
