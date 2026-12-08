@@ -53,6 +53,7 @@ a socket read of `host:version`, `-P 5037 -s <serial>` on every command, one reb
 the install, launch and terminate pre-authorization was not run.
 Every `robolease-029-phone-server-guard` row of §5 verified on 2026-12-06 on a branch based at
 97a2e6c.
+Every `robolease-009-release` row of §5 verified on 2026-12-07 on a branch based at 6993d42.
 
 ## 1 · Identity
 
@@ -123,7 +124,9 @@ adds its row:
 |---|---|---|
 | Entry points | `/usr/bin/python3 -m unittest tests.test_entry_points` | `robolease-000-bootstrap` |
 | Personal-details check | `/usr/bin/python3 -m unittest tests.test_check_personal_details` | `robolease-000-bootstrap` |
+| Personal-details check: `--added`, what each commit of a range added | `/usr/bin/python3 -m unittest tests.test_check_added` | `robolease-009-release` |
 | Runner | `/usr/bin/python3 -m unittest tests.test_runner` | `robolease-000-bootstrap` |
+| The pages' `sh` fences: each run against the fakes, or skipped with a reason | `/usr/bin/python3 -m unittest tests.test_docs` | `robolease-009-release` |
 | Packaging and instructions | `/usr/bin/python3 -m unittest tests.test_packaging` | `robolease-000-bootstrap` |
 | Verbs at the entry point | `/usr/bin/python3 -m unittest tests.test_cli_verbs` | `robolease-001-ios-lease` |
 | `acquire` | `/usr/bin/python3 -m unittest tests.test_acquire` | `robolease-001-ios-lease` |

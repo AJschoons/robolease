@@ -63,3 +63,53 @@ local one included, so every build and test in these runs ran outside the sandbo
   once.
 
 Where a session cannot have its own simulator and its own project path, run one build at a time.
+
+## Who owns a lease
+
+Every lease has an owner, a name the caller chooses, 1 to 128 characters from
+`A-Z a-z 0-9 . _ : -`. A tool that runs many jobs on one Mac gives each job its own owner, with
+`--owner` or `ROBOLEASE_OWNER`. Then `robolease status` shows which job holds which device,
+`robolease release --owner <job>` gives back that job's devices and no other, and a job that runs a
+bare `acquire` again under its owner renews the lease it holds rather than taking a second device.
+
+```sh
+export ROBOLEASE_OWNER=job-41
+robolease acquire
+robolease acquire
+robolease status
+robolease release
+```
+
+Both `acquire` lines print a lease of the same slot, and `status` shows that one slot held by
+`job-41`.
+`robolease run` takes no owner: it names its own, `run-<pid>` after its process id.
+
+## A lease that outlives the process that took it
+
+Every lease records what reaps it, its evidence, from the `acquire` that took or last renewed it:
+
+- **A process.** With `--owner-pid PID`, the lease is reaped once that process is gone. A tool that
+  hands one device to a chain of short jobs passes its own pid, so the lease outlives each job and
+  ends with the tool. When that process's start time cannot be read, `--ttl` applies instead.
+- **A time limit.** With no `--owner-pid`, the lease is reaped `--ttl` seconds after its last
+  renewal, 12 hours by default. A longer job renews by running the same `acquire` again before then.
+
+A renewal records the evidence of the call that renews it, so renewing without `--owner-pid` puts a
+lease that recorded a process onto a time limit.
+
+When one long-lived process changes the owner name it works under, as when a session
+restarts under a new id, `acquire --inherit` carries its leases across. Given the new
+owner and the process's pid, it first takes over every held lease of another owner that records the
+same process, by pid and start time, and then acquires as any `acquire` does, renewing the lease it
+now holds. `release --keep-pid-evidence` is the other half: run under the old owner, it gives back
+only the leases that record no process, and leaves held those an `--inherit` can take over.
+
+```sh
+robolease acquire --owner session-a --owner-pid "$PPID"
+robolease release --owner session-a --keep-pid-evidence
+robolease acquire --owner session-b --owner-pid "$PPID" --inherit
+robolease status
+```
+
+The lease stays on one slot throughout, and `status` ends with it held by `session-b`.
+[`cli.md`](cli.md#robolease-acquire) is the reference for each option.

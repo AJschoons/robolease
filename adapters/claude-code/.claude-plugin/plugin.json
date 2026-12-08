@@ -1,4 +1,4 @@
 {
   "name": "robolease",
-  "description": "Leases a pool iOS simulator to each session that starts in an iOS project, and gives it back when the session ends."
+  "description": "Leases a pool iOS simulator to a session when it first aims a command at a simulator, refuses commands aimed at a device it does not hold, and gives the simulator back when the session ends."
 }

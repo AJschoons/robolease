@@ -37,7 +37,7 @@ ADMIN_OPTIONS = {
 # The two commands' `--help`, pinned byte for byte (D5).
 ROBOLEASE_SUMMARY_HELP = """usage: robolease [--version | --help]
 
-Lease simulators and devices to agents.
+Lease simulators and devices to agents, scripts, and people.
 
 verbs:
   acquire  lease a pool device to an owner and print the lease as one line of JSON

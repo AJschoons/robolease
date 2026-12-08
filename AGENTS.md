@@ -57,6 +57,9 @@ fixed text and lease fields they have checked against their forms.
 The version lives in `robolease/__init__.py` and nowhere else; `pyproject.toml` reads it from there.
 A new package directory under `robolease/` is added to `packages` in `pyproject.toml`.
 
+`docs/spec.md` and `docs/cli.md` are the complete reference for the pool spec and for both
+commands.
+
 The pool spec is a JSON file: `--spec`, else `ROBOLEASE_SPEC`, else `~/.config/robolease/pool.json`.
 For example:
 
@@ -66,7 +69,8 @@ For example:
 ```
 
 A listed device belongs to the pool only when it is available and its name, its model and its
-runtime each equal a row's `name`, `model` and `runtime`. Every row needs `kind`; this file describes
+runtime each equal a row's `name`, `model` and `runtime`. Every row needs `kind`, one of
+`ios-simulator`, `ios-device`, `android-emulator` and `android-device`; this file describes the
 `ios-simulator`, `android-emulator` and `android-device` rows. `slot` is a positive integer, unique
 in the file. A row's `name` is unique in the file too, compared exactly, case included; a spec in
 which two rows carry one name is exit 5 from every command that reads it.
@@ -289,7 +293,9 @@ Placeholders such as `/Users/you/`, `someone@example.com` and
 
 `/usr/bin/python3 tools/check_personal_details.py` scans the tracked files;
 `--commits <range>` scans that range's commit messages and author and committer emails instead.
-It prints `deny-list: <n> entries` or `deny-list: none` first, then one line per hit, and exits 0
+`--added <range>` scans the lines and paths each commit of that range added, a merge's being those
+new against every parent, and names each hit by the commit's short id, so a line a later commit
+deleted is still found. It prints `deny-list: <n> entries` or `deny-list: none` first, then one line per hit, and exits 0
 when clean, 1 with hits, and 2 on a usage error or an unknown range. Beyond its built-in rules it
 reads a local deny-list, one string per line, from the file `ROBOLEASE_DENYLIST` names, else from
 `info/personal-denylist` in the git common directory. That file is never committed. The check is a

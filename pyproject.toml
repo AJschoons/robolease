@@ -4,8 +4,9 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "robolease"
-description = "Lease simulators and devices to coding agents."
+description = "Lease simulators and devices to agents, scripts, and people."
 readme = "README.md"
+license = {text = "MIT"}
 requires-python = ">=3.9"
 dynamic = ["version"]
 

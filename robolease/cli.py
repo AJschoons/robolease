@@ -214,7 +214,7 @@ def verb_summary(heading, verb_words, width):
     return "\n".join(lines)
 
 
-SUMMARY = verb_summary("Lease simulators and devices to agents.", VERB_WORDS, VERB_WIDTH)
+SUMMARY = verb_summary("Lease simulators and devices to agents, scripts, and people.", VERB_WORDS, VERB_WIDTH)
 
 
 def new_parser(parser_class, prog, verb, verb_words):

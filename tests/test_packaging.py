@@ -87,14 +87,20 @@ class PyProject(unittest.TestCase):
 class VersionLivesInOnePlace(unittest.TestCase):
 
     def test_package_init_sets_the_version(self):
-        """robolease/__init__.py holds `__version__ = "0.0.0"` — the one place to change it"""
-        self.assertRegex(read("robolease/__init__.py"), r'(?m)^__version__\s*=\s*"0\.0\.0"\s*$')
+        """robolease/__init__.py holds `__version__ = "0.1.0"` — the one place to change it"""
+        self.assertRegex(read("robolease/__init__.py"), r'(?m)^__version__\s*=\s*"0\.1\.0"\s*$')
 
     def test_no_other_packaged_file_spells_the_version(self):
-        """no other file spells 0.0.0 — a second copy is the one nobody bumps"""
+        """no other packaged file spells 0.1.0 — declared guard: against a second copy of the version, the one the next bump misses"""
         for relpath in ("pyproject.toml", "robolease/cli.py", "robolease/admin.py") + SHIMS:
             with self.subTest(relpath):
-                self.assertNotIn("0.0.0", read(relpath))
+                self.assertNotIn("0.1.0", read(relpath))
+
+    def test_the_changelog_has_one_entry__for_the_version(self):
+        """CHANGELOG.md has one `## ` entry, headed by the version — a release with no entry, or a stale one, misleads"""
+        headings = [line for line in read("CHANGELOG.md").splitlines() if line.startswith("## ")]
+
+        self.assertEqual(["## 0.1.0"], headings)
 
 
 # MARK: - every script names /usr/bin/python3, never python3
@@ -114,7 +120,7 @@ class SystemInterpreter(unittest.TestCase):
                 self.assertNotRegex(read(relpath), BARE_PYTHON)
 
 
-# MARK: - AGENTS.md and the README stub
+# MARK: - AGENTS.md and the README
 
 class AgentsMd(unittest.TestCase):
 
@@ -136,16 +142,45 @@ class AgentsMd(unittest.TestCase):
 
 class Readme(unittest.TestCase):
 
-    def test_is_one_paragraph_under_an_optional_title(self):
-        """the README is a one-paragraph stub — the real README is written at release"""
-        body = "\n".join(line for line in read("README.md").splitlines() if not line.startswith("#"))
-        paragraphs = [block for block in re.split(r"\n\s*\n", body) if block.strip()]
+    def setUp(self):
+        self.text = read("README.md")
 
-        self.assertEqual(1, len(paragraphs), paragraphs)
+    def test_links_the_install_page_and_the_claude_code_page(self):
+        """the README links `docs/install.md` and the adapter's page — a stranger's first two questions"""
+        for target in ("docs/install.md", "adapters/claude-code/README.md"):
+            with self.subTest(target):
+                self.assertIn("](%s)" % target, self.text)
 
-    def test_says_not_released_yet(self):
-        """the README says "not released yet" — nobody should install a tool with no verbs"""
-        self.assertIn("not released yet", read("README.md").lower())
+    def test_says_the_lease_is_not_access_control(self):
+        """the README says leasing is not access control — a reader must not mistake it for isolation"""
+        self.assertIn("not access control", self.text)
+
+
+# MARK: - CLAUDE.md, the LICENSE and the license metadata
+
+class ClaudeMd(unittest.TestCase):
+
+    def test_is_exactly_an_import_of_agents_md(self):
+        """CLAUDE.md is the one line `@AGENTS.md` — the rules live in one file, read by every harness"""
+        self.assertEqual("@AGENTS.md\n", read("CLAUDE.md"))
+
+
+class License(unittest.TestCase):
+
+    def setUp(self):
+        self.lines = read("LICENSE").splitlines()
+
+    def test_is_the_mit_license(self):
+        """the LICENSE's first line is `MIT License` — the license the metadata and the pages name"""
+        self.assertEqual("MIT License", self.lines[0])
+
+    def test_has_a_2026_copyright_line(self):
+        """the LICENSE carries a `Copyright (c) 2026 ` line — the year the code was first published"""
+        self.assertTrue(any(line.startswith("Copyright (c) 2026 ") for line in self.lines), self.lines[:4])
+
+    def test_pyproject_declares_the_mit_license(self):
+        """pyproject.toml's `license` is MIT — what an installed package's metadata names"""
+        self.assertRegex(read("pyproject.toml"), r'(?m)^license\s*=\s*\{\s*text\s*=\s*"MIT"\s*\}\s*$')
 
 
 # MARK: - nothing but the hook names the workflow tool
