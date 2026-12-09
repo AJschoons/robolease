@@ -155,6 +155,16 @@ class Readme(unittest.TestCase):
         """the README says leasing is not access control — a reader must not mistake it for isolation"""
         self.assertIn("not access control", self.text)
 
+    def test_installs_with_homebrew__in_its_first_command(self):
+        """the README's first `sh` fence is the Homebrew install alone — the install most visitors run, first on the page"""
+        fence = re.search(r"^```sh\n(.*?)^```$", self.text, re.MULTILINE | re.DOTALL)
+
+        self.assertEqual("brew install ajschoons/tap/robolease\n", fence.group(1))
+
+    def test_fits_in_90_lines(self):
+        """the README is at most 90 lines — a landing page a visitor scans, with the detail one link deeper"""
+        self.assertLessEqual(len(self.text.splitlines()), 90)
+
 
 # MARK: - CLAUDE.md, the LICENSE and the license metadata
 

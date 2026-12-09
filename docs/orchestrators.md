@@ -1,5 +1,8 @@
 # Orchestrators
 
+This page is for a tool that runs several agent sessions on one Mac: their building and testing at
+once, naming each job's owner, and leases that outlive the process that took them.
+
 ## Running builds at once
 
 What follows was observed on one Mac, with Xcode 27.2 and the iOS 27.2 runtime, and at most three

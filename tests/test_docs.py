@@ -49,23 +49,20 @@ class Skip:
         self.reason = reason
 
 
-NETWORK = "it fetches from the network; the install check in the change's evidence ran the same path from a scratch clone"
+NETWORK = "it fetches from the network, and this suite installs nothing"
 
 # Every `sh` fence of every page, in page order.
 FENCES = {
     README: (
-        Skip(NETWORK),
+        Skip(NETWORK),  # brew install
         Run(),  # writes the spec
-        Run(),  # converge, then status
-        Run(),  # acquire
-        Run(),  # release, then status
-        Run(),  # run
+        Run(),  # converge, status, then run
     ),
     INSTALL: (
-        Skip(NETWORK),
+        Skip(NETWORK),  # brew tap, brew install
+        Skip(NETWORK),  # pipx install
+        Skip(NETWORK),  # git clone
         Run(),  # the checkout's commands on PATH, and their version
-        Skip("pipx fetches from the network and is not installed where this suite runs; the Owner runs it once the tag is pushed"),
-        Skip("the tap does not exist until the Owner publishes it; the Owner runs it then"),
         Skip("a `claude plugin` command needs Claude Code and the network; this suite runs neither"),
     ),
     SPEC: (
@@ -89,8 +86,7 @@ FENCES = {
 # The pool the README's spec declares, as the fake lists what it needs to create it.
 README_RUNTIME = "iOS 27.2"
 README_MODEL = "iPhone 17 Pro"
-README_DEVICES = ("Pool Sim 1", "Pool Sim 2")
-README_OWNER = "my-script"
+README_DEVICE = "Pool Sim 1"
 
 # The iPhone the physical-devices page declares.
 PHYSICAL_UDID = "00000000-0000-0000-0000-000000000001"
@@ -193,8 +189,8 @@ class PageFences(LeaseTestCase):
 
 
 class ReadmeFences(PageFences):
-    """The README's first lease: a spec, converge, acquire, release and run, on a Mac whose
-    simulators the fake lists, with the README's runtime and model installed and no device yet."""
+    """The README's quick start: a spec, converge, status and run, on a Mac whose simulators the
+    fake lists, with the README's runtime and model installed and no device yet."""
 
     page = README
 
@@ -208,43 +204,26 @@ class ReadmeFences(PageFences):
         return env
 
     def test_writes_the_spec__at_the_default_path(self):
-        """the spec fence leaves a spec at `~/.config/robolease/pool.json` with the two rows — the path every command reads by default"""
+        """the spec fence leaves a spec of one row at `~/.config/robolease/pool.json` — the path every command reads by default"""
         self.run_fence(1)
 
         spec = json.loads((self.home / ".config/robolease/pool.json").read_text(encoding="utf-8"))
-        self.assertEqual(list(README_DEVICES), [device["name"] for device in spec["devices"]])
+        self.assertEqual([README_DEVICE], [device["name"] for device in spec["devices"]])
 
-    def test_converge_creates_the_two_simulators__and_status_shows_both_free(self):
-        """the dry run creates nothing, `--apply` creates both, and `status` ends `2 of 2 slots free` — as the README says"""
+    def test_converge_creates_the_simulator__and_status_shows_it_free(self):
+        """the dry run says what it would create, `--apply` creates the one simulator, and `status` reads `1 of 1 slots free`"""
         result = self.run_fence(2)
 
-        self.assertEqual([1, 1], [len(self.fake.ids_named(name)) for name in README_DEVICES])
-        self.assertIn("would create slot 1, Pool Sim 1", result.stdout)
-        self.assertIn("created slot 2, Pool Sim 2", result.stdout)
-        self.assertIn("2 of 2 slots free", result.stdout)
-
-    def test_acquire_prints_the_lease__as_one_line_of_json(self):
-        """`acquire` prints one JSON line naming the device id, slot, name and runtime, owned by my-script — what the README tells a reader to read"""
-        result = self.run_fence(3)
-
-        lease = json.loads(result.stdout)
-        self.assertEqual(1, len(result.stdout.splitlines()))
-        self.assertEqual(
-            (1, "Pool Sim 1", README_RUNTIME, README_OWNER, self.fake.ids_named("Pool Sim 1")[0]),
-            (lease["slot"], lease["name"], lease["runtime"], lease["owner"], lease["device_id"]),
-        )
-
-    def test_release_frees_the_slot(self):
-        """after `release`, `status` ends `2 of 2 slots free` — the device is back for others"""
-        result = self.run_fence(4)
-
-        self.assertIn("2 of 2 slots free", result.stdout)
+        self.assertEqual(1, len(self.fake.ids_named(README_DEVICE)))
+        self.assertIn("would create slot 1, %s" % README_DEVICE, result.stdout)
+        self.assertIn("created slot 1, %s" % README_DEVICE, result.stdout)
+        self.assertIn("1 of 1 slots free", result.stdout)
 
     def test_run_gives_the_command_its_device_id__and_frees_the_slot_after(self):
-        """`run` hands its command the leased id in ROBOLEASE_DEVICE_ID and leaves no lease behind"""
-        result = self.run_fence(5)
+        """the fence's last command, `run`, hands its command the leased id in ROBOLEASE_DEVICE_ID and leaves no lease behind"""
+        result = self.run_fence(2)
 
-        self.assertEqual("leased %s\n" % self.fake.ids_named("Pool Sim 1")[0], result.stdout)
+        self.assertEqual("leased %s" % self.fake.ids_named(README_DEVICE)[0], result.stdout.splitlines()[-1])
         self.assertEqual([], self.stored()["leases"])
 
 
@@ -259,7 +238,7 @@ class InstallFences(PageFences):
 
     def test_the_checkouts_commands_print_the_version(self):
         """with the checkout's `bin` put on PATH as the page says, both commands print the version — the checkout path needs no install"""
-        result = self.run_fence(1)
+        result = self.run_fence(3)
 
         self.assertEqual("robolease %s\nrobolease-admin %s\n" % (VERSION, VERSION), result.stdout)
 

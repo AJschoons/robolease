@@ -7,6 +7,30 @@ an `adb` server running on its default port, 5037.
 
 There are three ways to install it. Each is pinned to the release's tag, `v0.1.0`.
 
+## Homebrew
+
+With Homebrew installed, the formula is in the tap `ajschoons/tap`, the repository
+`AJschoons/homebrew-tap`:
+
+```sh
+brew tap ajschoons/tap
+brew install ajschoons/tap/robolease
+```
+
+Homebrew requires a tap it does not maintain itself to be trusted before it installs from it;
+installing a formula by its full name, as above, trusts that formula alone
+([Homebrew's documentation](https://docs.brew.sh/Tap-Trust)).
+
+## pipx
+
+With `pipx` installed, this installs the two commands from the repository at the tag:
+
+```sh
+pipx install git+https://github.com/AJschoons/robolease@v0.1.0
+```
+
+The build fetches setuptools from PyPI.
+
 ## A pinned checkout
 
 A clone of the repository at the tag runs as it is, with nothing to build. Its `bin/robolease` and
@@ -25,30 +49,6 @@ robolease-admin --version
 ```
 
 They print `robolease 0.1.0` and `robolease-admin 0.1.0`.
-
-## pipx
-
-With `pipx` installed, this installs the two commands from the repository at the tag:
-
-```sh
-pipx install git+https://github.com/AJschoons/robolease@v0.1.0
-```
-
-The build fetches setuptools from PyPI.
-
-## Homebrew
-
-With Homebrew installed, the formula is in the tap `ajschoons/tap`, the repository
-`AJschoons/homebrew-tap`:
-
-```sh
-brew tap ajschoons/tap
-brew install ajschoons/tap/robolease
-```
-
-Homebrew requires a tap it does not maintain itself to be trusted before it installs from it;
-installing a formula by its full name, as above, trusts that formula alone
-([Homebrew's documentation](https://docs.brew.sh/Tap-Trust)).
 
 ## The Claude Code adapter
 

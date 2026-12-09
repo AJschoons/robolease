@@ -1,5 +1,38 @@
 # RoboLease for Claude Code
 
+This adapter gives each Claude Code session its own simulator from the RoboLease pool. By default a
+session gets:
+
+- one pool simulator, leased the first time it aims a command at a simulator
+- a guard that refuses a command aimed at a device the session does not hold
+- its simulator given back when the session ends, unless `/clear` or `/resume` keeps it
+
+It needs `robolease` on the `PATH` that Claude Code runs hooks with
+([`docs/install.md`](../../docs/install.md) installs it). [Install](#install) adds the adapter,
+[How it works](#how-it-works) says what each hook does, and
+[When a session leases](#when-a-session-leases), [The guard](#the-guard),
+[The sandbox](#the-sandbox), and [Limits](#limits) cover the rest.
+
+## Install
+
+As a plugin, from a checkout of this repository:
+
+```sh
+claude plugin marketplace add /path/to/robolease
+claude plugin install robolease@robolease
+```
+
+Or for one session, without installing: `claude --plugin-dir /path/to/robolease/adapters/claude-code`.
+
+Or as hooks in a `settings.json`: copy the `hooks` object from
+[`settings-snippet.json`](settings-snippet.json) into the file, with `/path/to/robolease` replaced
+by the checkout's path. This form has no skill.
+
+The `claude plugin` commands, `--plugin-dir` and the `settings.json` hooks shape are Claude
+Code's, from its documentation; this repository's tests do not run them.
+
+## How it works
+
 By default this adapter leases a Claude Code session one pool simulator when the session first aims
 a command at a simulator ([When a session leases](#when-a-session-leases) gives the other
 settings), gives it back when the session ends, and refuses commands aimed at a simulator the
@@ -47,24 +80,6 @@ ahead when its hook exits 0 and prints nothing, are Claude Code's, from its docu
 That Claude Code shows a hook's message to the person, and that the exports below reach the
 session's later shell commands, are Claude Code's, from its documentation; this repository's
 tests check what the hook prints and writes.
-
-## Install
-
-As a plugin, from a checkout of this repository:
-
-```sh
-claude plugin marketplace add /path/to/robolease
-claude plugin install robolease@robolease
-```
-
-Or for one session, without installing: `claude --plugin-dir /path/to/robolease/adapters/claude-code`.
-
-Or as hooks in a `settings.json`: copy the `hooks` object from
-[`settings-snippet.json`](settings-snippet.json) into the file, with `/path/to/robolease` replaced
-by the checkout's path. This form has no skill.
-
-The `claude plugin` commands, `--plugin-dir` and the `settings.json` hooks shape are Claude
-Code's, from its documentation; this repository's tests do not run them.
 
 ## When a session leases
 
