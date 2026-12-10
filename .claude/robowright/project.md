@@ -55,6 +55,8 @@ Every `robolease-029-phone-server-guard` row of §5 verified on 2026-12-06 on a 
 97a2e6c.
 Every `robolease-009-release` row of §5 verified on 2026-12-07 on a branch based at 6993d42.
 Every `robolease-030-store-hardening` row of §5 verified on 2026-12-08 on a branch based at 3b411e0.
+Every `robolease-034-security-and-agent-skills` row of §5 verified on 2026-12-10 on a branch based at
+8b9781d.
 
 ## 1 · Identity
 
@@ -329,6 +331,8 @@ adds its row:
 | The pages on what this version does not know | `/usr/bin/python3 -m unittest tests.test_unknown_kind_pages` | `robolease-030-store-hardening` |
 | `robolease-admin repair`: the dry run, `--apply`'s copy and save, what it sets aside and keeps, a newer store left alone, and the exit-5 line that names it | `/usr/bin/python3 -m unittest tests.test_repair` | `robolease-030-store-hardening` |
 | The pages on `repair`, the exit-5 rule, and the guard's loop, wrapper and variable gaps | `/usr/bin/python3 -m unittest tests.test_repair_pages` | `robolease-030-store-hardening` |
+| The security page and the signers file: the recipe, the trust model's words, no address, the bound; one line in the allowed-signers form | `/usr/bin/python3 -m unittest tests.test_security_page` | `robolease-034-security-and-agent-skills` |
+| The two agent skills and the agents page: the format's front matter, the bounds, only verbs and options the parsers have, `robolease-admin` the person's, the setup skill's fences run, the prompt | `/usr/bin/python3 -m unittest tests.test_agent_skills` | `robolease-034-security-and-agent-skills` |
 | Personal-details check, whole tree | `/usr/bin/python3 tools/check_personal_details.py`; the runner also runs it with `--commits main..HEAD` | `robolease-000-bootstrap` |
 
 - **Verdict lines**: `Ran N tests in …` then `OK`, or `FAILED (failures=F, errors=E)`; exit code

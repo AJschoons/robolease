@@ -38,6 +38,11 @@ These are the rules for changing it.
 | `adapters/claude-code/skills/robolease/SKILL.md` | The adapter's skill: where the session's device id is, and what to do without one |
 | `adapters/claude-code/README.md` | The adapter's page: installing it, its variables, its limits |
 | `.claude-plugin/marketplace.json` | The marketplace file that lists the adapter as the plugin `robolease` |
+| `skills/robolease/SKILL.md` | The usage skill, in the open Agent Skills format, for an agent of any harness on a Mac that has a pool: run `robolease rules` first, choose an owner, `run` or `acquire` and `release`; it restates no per-kind rule |
+| `skills/robolease-setup/SKILL.md` | The setup skill, for an agent asked to set RoboLease up on a Mac and in a project: it writes the spec by hand and hands the person every `robolease-admin` line |
+| `docs/agents.md` | Where the two skills are, how a harness gets them, and the onboarding prompt a person pastes into an agent |
+| `SECURITY.md` | The security page: reporting a vulnerability, what is signed and the two commands that check it, how installs are pinned, the trust model, and what RoboLease runs and touches |
+| `.github/allowed_signers` | One line in OpenSSH's allowed-signers form naming the key that signs commits and tags; the one tracked file the personal-details check lets name a GitHub noreply address |
 | `tools/check_personal_details.py` | The personal-details check |
 | `tests/` | `unittest` suites, `test_*.py`, and the runner `tests/run.sh` |
 | `tests/support.py` | `scratch_env`, the environment every suite's subprocess runs in |

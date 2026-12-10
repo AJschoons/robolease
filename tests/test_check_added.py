@@ -21,7 +21,9 @@ from tests.test_check_personal_details import (
     QUOKKA,
     RANDOM_ID,
     ZEBRA,
+    SIGNERS_PATH,
     CheckTestCase,
+    signers_line,
 )
 
 HOME_LINE = "see " + MAC_HOMES + NAME + "/notes"
@@ -196,6 +198,25 @@ class AddedLines(AddedTestCase):
         result = self.run_check(repo.path, "--added", "main..HEAD", denylist=CLEARED)
 
         self.assertReports(result, "commit " + commit_id[:12] + ": notes.txt:1: email: ", GITHUB_NOREPLY)
+
+    def test_allows_a_github_noreply_address__in_a_line_added_to_the_signers_file(self):
+        """R4: a commit adding the signing key's line to `.github/allowed_signers` is clean, as the tree scan of it is (D10 R4)"""
+        repo = self.given_topic_branch()
+        self.commit_file(repo, SIGNERS_PATH, signers_line(GITHUB_NOREPLY))
+
+        result = self.run_check(repo.path, "--added", "main..HEAD", denylist=CLEARED)
+
+        self.assertClean(result, "commit ")
+
+    def test_reports_a_github_noreply_address__in_a_signers_line_added_to_another_path(self):
+        """R4: the same line added at any other path is a hit — the allowance follows the path, not the line's shape (D10 R4)"""
+        repo = self.given_topic_branch()
+        commit_id = self.commit_file(repo, ".github/allowed_signers.old", signers_line(GITHUB_NOREPLY))
+
+        result = self.run_check(repo.path, "--added", "main..HEAD", denylist=CLEARED)
+
+        self.assertReports(result, "commit " + commit_id[:12] + ": .github/allowed_signers.old:1: email: ",
+                           GITHUB_NOREPLY)
 
     def test_reports_a_random_device_id__in_an_added_line(self):
         """a random-looking device id in an added line is a hit — a real UDID in history identifies a device (assumed Q7)"""

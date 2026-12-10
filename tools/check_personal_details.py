@@ -26,7 +26,9 @@ PLACEHOLDER_NAMES = frozenset(("you", "me", "example", "USER"))
 EMAIL = re.compile(r"[A-Za-z0-9._%+-]+" + "@" + r"[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
 ALLOWED_EMAIL_DOMAINS = frozenset(("example.com", "example.org"))
 ALLOWED_EMAILS = frozenset(("noreply" + "@" + "anthropic.com",))
-COMMIT_EMAIL_DOMAIN = "users.noreply.github.com"
+GITHUB_NOREPLY_DOMAIN = "users.noreply.github.com"
+# The one tracked file that may name a GitHub noreply address: it publishes the signing key under it.
+SIGNERS_PATH = ".github/allowed_signers"
 
 HEX = "[0-9A-Fa-f]"
 DEVICE_ID = re.compile(
@@ -129,12 +131,12 @@ def read_denylist(path):
     return [entry.lower() for entry in entries if entry]
 
 
-def is_allowed_email(address, allow_commit_noreply):
+def is_allowed_email(address, allow_github_noreply):
     address = address.rstrip(".")
     domain = address.rsplit("@", 1)[1].lower()
     if address.lower() in ALLOWED_EMAILS or domain in ALLOWED_EMAIL_DOMAINS:
         return True
-    return allow_commit_noreply and domain == COMMIT_EMAIL_DOMAIN
+    return allow_github_noreply and domain == GITHUB_NOREPLY_DOMAIN
 
 
 def is_invented_device_id(device_id):
@@ -144,13 +146,13 @@ def is_invented_device_id(device_id):
     return all(set(group) == {"0"} for group in groups[:4])
 
 
-def hits_in(text, denylist, scan_denylist=True, allow_commit_noreply=False):
+def hits_in(text, denylist, scan_denylist=True, allow_github_noreply=False):
     """Yields (rule, matched text) for every hit in one line or field."""
     for match in HOME_PATH.finditer(text):
         if match.group(1) not in PLACEHOLDER_NAMES:
             yield "home-path", match.group(0)
     for match in EMAIL.finditer(text):
-        if not is_allowed_email(match.group(0), allow_commit_noreply):
+        if not is_allowed_email(match.group(0), allow_github_noreply):
             yield "email", match.group(0).rstrip(".")
     for pattern in DEVICE_ID_PATTERNS:
         for match in pattern.finditer(text):
@@ -181,7 +183,8 @@ def scan_tree(paths, denylist):
             continue
         for number, line in enumerate(data.decode("utf-8", "replace").splitlines(), start=1):
             exempt = relpath == LICENSE_PATH and line.startswith(LICENSE_EXEMPT_PREFIX)
-            for rule, text in hits_in(line, denylist, scan_denylist=not exempt):
+            for rule, text in hits_in(line, denylist, scan_denylist=not exempt,
+                                      allow_github_noreply=relpath == SIGNERS_PATH):
                 print("%s:%d: %s: %s" % (relpath, number, rule, text))
                 found += 1
     return found
@@ -195,8 +198,8 @@ def scan_commits(commit_range, denylist):
         fields = (
             ("subject", subject, {}),
             ("body", body, {}),
-            ("author-email", author_email, {"scan_denylist": False, "allow_commit_noreply": True}),
-            ("committer-email", committer_email, {"scan_denylist": False, "allow_commit_noreply": True}),
+            ("author-email", author_email, {"scan_denylist": False, "allow_github_noreply": True}),
+            ("committer-email", committer_email, {"scan_denylist": False, "allow_github_noreply": True}),
         )
         for field, text, options in fields:
             for line in text.splitlines():
@@ -277,7 +280,8 @@ def scan_added_line(sha, path, number, line, denylist):
     found = 0
     for piece in line.decode("utf-8", "replace").splitlines():
         exempt = path == LICENSE_PATH and piece.startswith(LICENSE_EXEMPT_PREFIX)
-        for rule, text in hits_in(piece, denylist, scan_denylist=not exempt):
+        for rule, text in hits_in(piece, denylist, scan_denylist=not exempt,
+                                  allow_github_noreply=path == SIGNERS_PATH):
             print("commit %s: %s:%d: %s: %s" % (sha[:12], path, number, rule, text))
             found += 1
     return found

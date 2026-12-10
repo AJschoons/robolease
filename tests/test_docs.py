@@ -1,4 +1,5 @@
-"""The `sh` fences of the pages a user reads: `README.md` and every page under `docs/`. Each fence
+"""The `sh` fences of the pages a user reads: `README.md`, every page under `docs/`, the security
+page and the two agent skills. Each fence
 is run by a test here or named in FENCES with the reason it is not, and a fence in neither fails the
 suite. A run fence runs as the page has it, with `/bin/bash -e`, in a scratch `HOME`, against the
 fake `xcrun` and the fake `ps`; the test checks its exit status and the output the page states.
@@ -28,6 +29,9 @@ PHYSICAL = "docs/physical-devices.md"
 ORCHESTRATORS = "docs/orchestrators.md"
 ADAPTER = "docs/writing-an-adapter.md"
 ADAPTER_README = "adapters/claude-code/README.md"
+SECURITY = "SECURITY.md"
+USAGE_SKILL = "skills/robolease/SKILL.md"
+SETUP_SKILL = "skills/robolease-setup/SKILL.md"
 VERSION = "0.1.0"
 
 FENCE_OPEN = re.compile(r"^```sh\s*$")
@@ -81,6 +85,18 @@ FENCES = {
     ADAPTER: (
         Run(),  # an adapter's acquire, status --json and release
     ),
+    SECURITY: (
+        Skip("it checks this repository's own signed history; the change that wrote it records the run"),
+    ),
+    USAGE_SKILL: (
+        Run(),  # robolease rules
+    ),
+    SETUP_SKILL: (
+        Run(),  # robolease --version
+        Skip("it prints the Mac's own models and runtimes for the person to choose from; the fake lists only as JSON"),
+        Run(),  # writes the spec where none is
+        Run(),  # status and run, after the person's converge --apply; tests/test_agent_skills.py runs it
+    ),
 }
 
 # The pool the README's spec declares, as the fake lists what it needs to create it.
@@ -98,6 +114,12 @@ LINK = re.compile(r"\]\(([^)\s]+)\)")
 def pages():
     """`README.md` and every Markdown page under `docs/`, as paths relative to the root."""
     return [README] + sorted(str(path.relative_to(ROOT)) for path in (ROOT / "docs").glob("*.md"))
+
+
+def other_pages():
+    """The security page and the two agent skills: read from the repository, never linked as a
+    `docs/` page is, so `pages()` and the README's link check leave them out."""
+    return [SECURITY, USAGE_SKILL, SETUP_SKILL]
 
 
 def sh_fences(relpath):
@@ -127,7 +149,7 @@ class EveryFenceIsAccountedFor(unittest.TestCase):
 
     def test_names_every_page_with_an_sh_fence(self):
         """each page holding an `sh` fence has an entry in FENCES — a new page's commands would go untested"""
-        with_fences = {page for page in pages() if sh_fences(page)}
+        with_fences = {page for page in pages() + other_pages() if sh_fences(page)}
 
         self.assertEqual(set(), with_fences - set(FENCES))
 
@@ -390,8 +412,8 @@ def relative_links(relpath):
 class LinksResolve(unittest.TestCase):
 
     def test_every_relative_link_names_a_file_that_exists(self):
-        """each relative link in the README, the adapter's page and every page under `docs/` names an existing file — a broken link strands a reader"""
-        for page in pages() + [ADAPTER_README]:
+        """each relative link in the README, the adapter's page, every page under `docs/`, the security page and the skills names an existing file — a broken link strands a reader"""
+        for page in pages() + other_pages() + [ADAPTER_README]:
             with self.subTest(page):
                 folder = (ROOT / page).parent
                 self.assertEqual([], [target for target in relative_links(page) if not (folder / target).exists()])

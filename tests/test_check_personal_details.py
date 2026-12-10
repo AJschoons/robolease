@@ -344,6 +344,47 @@ class EmailRule(CheckTestCase):
         self.assertReports(result, "notes.txt:1: email: ", GITHUB_NOREPLY)
 
 
+# MARK: - D10 · the signers file may name the GitHub noreply address; no other file may
+
+SIGNERS_PATH = ".github/allowed_signers"
+INVENTED_KEY = "AAAAC3NzaC1lZDI1NTE5AAAAIExampleKeyExampleKeyExampleKeyExampleKey0"
+
+
+def signers_line(address):
+    """One allowed-signers line: principal, namespace option, key type, key."""
+    return address + ' namespaces="git" ssh-ed25519 ' + INVENTED_KEY + "\n"
+
+
+class SignersFile(CheckTestCase):
+
+    def test_allows_a_github_noreply_address__in_the_signers_file(self):
+        """R1: `.github/allowed_signers` names the signing key under the noreply address the tag's tagger line shows — the one tracked file that publishes it (D2, D10 R1)"""
+        repo = self.given_repo()
+        repo.track(SIGNERS_PATH, signers_line(GITHUB_NOREPLY))
+
+        result = self.run_check(repo.path, denylist=CLEARED)
+
+        self.assertClean(result, SIGNERS_PATH + ":")
+
+    def test_reports_a_github_noreply_address__in_a_file_of_the_same_name_elsewhere(self):
+        """R2: the allowance is for that one path — a copy under `docs/` still names an account (D10 R2)"""
+        repo = self.given_repo()
+        repo.track("docs/allowed_signers", signers_line(GITHUB_NOREPLY))
+
+        result = self.run_check(repo.path, denylist=CLEARED)
+
+        self.assertReports(result, "docs/allowed_signers:1: email: ", GITHUB_NOREPLY)
+
+    def test_reports_an_address_at_another_domain__in_the_signers_file(self):
+        """R3: only the noreply domain is allowed there — a private address in the signers file is still a leak (D10 R3)"""
+        repo = self.given_repo()
+        repo.track(SIGNERS_PATH, signers_line(OUTSIDE_EMAIL))
+
+        result = self.run_check(repo.path, denylist=CLEARED)
+
+        self.assertReports(result, SIGNERS_PATH + ":1: email: ", OUTSIDE_EMAIL)
+
+
 # MARK: - device-id: 8-4-4-4-12 hex, either case, except repeated-digit groups or four zero groups
 
 class DeviceIdRule(CheckTestCase):

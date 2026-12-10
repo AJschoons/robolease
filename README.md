@@ -57,7 +57,8 @@ robolease run -- sh -c 'echo "leased $ROBOLEASE_DEVICE_ID"'
 ## Agents
 
 Using Claude Code? [The adapter's page](adapters/claude-code/README.md) covers installing it, what
-each session gets, and how the guard works.
+each session gets, and how the guard works. For any other coding agent,
+[`docs/agents.md`](docs/agents.md) has two skills and a prompt that sets RoboLease up.
 
 ## What a lease is not
 
@@ -76,8 +77,10 @@ run.
 | [`docs/physical-devices.md`](docs/physical-devices.md) | Leasing iPhones, iPads, and Android phones and tablets |
 | [`docs/android.md`](docs/android.md) | Android emulators, and what was run on a real machine |
 | [`docs/orchestrators.md`](docs/orchestrators.md) | Several agent sessions building and testing on one Mac at once, naming each job's owner, and leases that outlive the process that took them |
+| [`docs/agents.md`](docs/agents.md) | Skills for any coding agent, and a prompt that sets RoboLease up |
 | [`docs/writing-an-adapter.md`](docs/writing-an-adapter.md) | Connecting another harness to RoboLease |
 | [`docs/limits.md`](docs/limits.md) | What RoboLease does not do, and what was never run |
+| [`SECURITY.md`](SECURITY.md) | Reporting a vulnerability, checking signatures, and what RoboLease runs and touches |
 | [`CHANGELOG.md`](CHANGELOG.md) | What each release changed |
 | [`AGENTS.md`](AGENTS.md) | The rules for changing this repository |
 
