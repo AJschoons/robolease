@@ -26,7 +26,7 @@ Or for one session, without installing: `claude --plugin-dir /path/to/robolease/
 
 Or as hooks in a `settings.json`: copy the `hooks` object from
 [`settings-snippet.json`](settings-snippet.json) into the file, with `/path/to/robolease` replaced
-by the checkout's path. This form has no skill.
+by the checkout's path. This form has no skills.
 
 The `claude plugin` commands, `--plugin-dir` and the `settings.json` hooks shape are Claude
 Code's, from its documentation; this repository's tests do not run them.
@@ -38,8 +38,8 @@ a command at a simulator ([When a session leases](#when-a-session-leases) gives 
 settings), gives it back when the session ends, and refuses commands aimed at a simulator the
 session does not hold. In the terminal CLI, `/clear` keeps the session's simulator, booted, under
 the session id that follows, when its lease records the session's process; the desktop app's
-`/clear` does not ([When a session leases](#when-a-session-leases)). It is three hooks and a
-skill:
+`/clear` does not ([When a session leases](#when-a-session-leases)). It is three hooks and two
+skills:
 
 - **Session start**, on demand, leases nothing in any folder, and prints nothing unless it has a
   simulator to name or a failure to report. After `/clear` or `/resume`, unless `ROBOLEASE_AUTO` is `off`, it takes over a simulator
@@ -59,8 +59,10 @@ skill:
   told apart by the
   `reason` and `source` fields in the hooks' input, which Claude Code's hooks documentation
   (https://code.claude.com/docs/en/hooks) lists; that is from the documentation, not run here.
-- **The skill** tells the agent what each session-start block means, where its device id is, and
-  what to do when there is no block.
+- **The `robolease` skill** tells the agent what each session-start block means, where its device id
+  is, and what to do when there is no block.
+- **The `robolease-setup` skill** is for an agent asked to set RoboLease up on a Mac and wire it into
+  a project. It is a copy of the repository's [`skills/robolease-setup`](../../skills/robolease-setup/SKILL.md).
 
 Neither session start nor the guard ever leases a slot the pool spec marks `"on_request": true`, a
 physical device, an Android emulator or an Android phone; only `acquire` or `run` asked for one by

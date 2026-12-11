@@ -1,4 +1,4 @@
-"""`robolease-admin`'s lines (D2, D3): `--help` names the seven verbs, and a `release`, `init` or
+"""`robolease-admin`'s lines (D2, D3): `--help` names the eight verbs, and a `release`, `init` or
 `reap` line the verb does not take is exit 2 before the store, the spec or a simulator is touched.
 
 `converge`'s own lines are in `test_converge_usage`.
@@ -12,18 +12,18 @@ from tests.lease_harness import (
     CLOCK, GONE_PID, OTHER_OWNER, OWNER, LeaseTestCase, contents_of, lease, pid_evidence, row, sim,
 )
 
-VERB_WORDS = re.compile(r"\b(converge|init|release|reap|repair|reserve|unreserve)\b")
+VERB_WORDS = re.compile(r"\b(converge|init|release|reap|repair|reserve|skills|unreserve)\b")
 
 
-# MARK: - R1 · `--help` names the seven verbs (D2; 006-reserve row 33; robolease-030 U3 Pages (2))
+# MARK: - R1 · `--help` names the eight verbs (D2; 006-reserve row 33; robolease-030 U3 Pages (2); robolease-035 D13)
 
 class AdminHelp(LeaseTestCase):
 
     def test_names_converge_init_release_reap_reserve_and_unreserve__in_robolease_admin_help(self):
-        """`--help` names all seven verbs, `repair` among them — a maintainer has no other way to learn `init`, `release`, `reap`, `repair`, `reserve` or `unreserve` exist (D2 "`--help` names the four verbs"; 006-reserve row 33 "names `converge`, `init`, `release`, `reap`, `reserve` and `unreserve`"; robolease-030 U3 Pages (2) "gains the verb on purpose")"""
+        """`--help` names all eight verbs, `repair` and `skills` among them — a maintainer has no other way to learn `init`, `release`, `reap`, `repair`, `reserve`, `skills` or `unreserve` exist (D2 "`--help` names the four verbs"; 006-reserve row 33 "names `converge`, `init`, `release`, `reap`, `reserve` and `unreserve`"; robolease-030 U3 Pages (2) "gains the verb on purpose"; robolease-035 D13 "`tests/test_admin_usage.py` … gain the eighth verb on purpose")"""
         result = self.admin("--help")
 
-        self.assertEqual((0, ["converge", "init", "reap", "release", "repair", "reserve", "unreserve"]),
+        self.assertEqual((0, ["converge", "init", "reap", "release", "repair", "reserve", "skills", "unreserve"]),
                          (result.returncode, sorted(set(VERB_WORDS.findall(result.stdout)))), result.stderr)
 
 

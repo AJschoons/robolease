@@ -34,6 +34,8 @@ ADMIN_OPTIONS = {
     # R11: `repair` takes `--apply` and no other option, no `--spec`, no `--listing`.
     "repair": ("--apply",),
     "reserve": ("--spec", "--slot", "--note", "--listing"),
+    # robolease-035 D12: `skills` takes `--to DIR` and `--replace`, and no `--spec` (S9).
+    "skills": ("--to", "--replace"),
     "unreserve": ("--slot",),
 }
 
@@ -65,6 +67,7 @@ verbs:
   reap      Drop the leases whose holders are gone, finish the releases cut short, and say which
   repair    Set aside the store's broken entries after copying it; a dry run without --apply
   reserve   With --slot N [--note TEXT], keep slot N from every request until it is unreserved
+  skills    With --to DIR, copy the agent skills this install holds into DIR
   unreserve With --slot N, end slot N's reservation
 
 options:
@@ -138,6 +141,11 @@ ADMIN_OPTION_LINES = {
         # Starts with a numeral, so it keeps its case (robolease-031 D5).
         "--note": "1 to 80 characters, each from space to ~, that status shows beside the slot",
         "--listing": LISTING_LINE,
+    },
+    # robolease-035 D12, D20: the Owner's copy, drafted (U2 assumed Q2).
+    "skills": {
+        "--to": "The folder to copy the skills into; made when missing",
+        "--replace": "Overwrite a skill's file there when it differs from this install's",
     },
     "unreserve": {"--slot": "The slot whose reservation to end"},
 }
@@ -224,7 +232,7 @@ class EachVerbAnswersHelp(VerbHelpCase):
             self.assertHelp(self.robolease(verb, HELP), "robolease", verb, ROBOLEASE_OPTIONS[verb])
 
     def test_prints_the_usage_and_one_line_per_option__for_each_robolease_admin_verbs_help(self):
-        """row 12: the six admin verbs the same, each with its own options (D5, D7)"""
+        """row 12: the eight admin verbs the same, each with its own options, `skills`'s `--to` and `--replace` included (D5, D7; robolease-035 D13, U2 row "`skills --help` lists `--to`, `--replace` and `--help`")"""
         for verb, options in ADMIN_OPTIONS.items():
             self.assertHelp(self.admin(verb, HELP), "robolease-admin", verb, options)
 
@@ -352,7 +360,7 @@ class OptionLines(VerbHelpCase):
             self.assertOptionLines("robolease", verb, options, ROBOLEASE_OPTION_LINES[verb])
 
     def test_follows_each_option_with_its_line_in_sentence_case__for_each_robolease_admin_verbs_help(self):
-        """example 4: every option of the seven admin verbs, `--help` included, the same; `reserve --note`'s line starts with a numeral and keeps it (robolease-031 D1, D3, D5)"""
+        """example 4: every option of the eight admin verbs, `--help` included, the same; `reserve --note`'s line starts with a numeral and keeps it (robolease-031 D1, D3, D5; robolease-035 D13, D20)"""
         for verb, options in ADMIN_OPTIONS.items():
             self.assertOptionLines("robolease-admin", verb, options, ADMIN_OPTION_LINES[verb])
 

@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.1.1
+
+- Two skills for coding agents, in the open Agent Skills format: `robolease`, for an agent on a Mac
+  that has a pool, and `robolease-setup`, for an agent asked to set RoboLease up. `docs/agents.md`
+  says how to get them into a harness.
+- `robolease-admin skills --to DIR` copies both skills into a folder; after an upgrade,
+  `--replace` brings the copies up to date. It is one of four ways the skills reach a harness: the
+  Claude Code plugin, which now brings the setup skill too; Homebrew, which installs them in the
+  formula's share folder; `npx skills add`; and `robolease-admin skills`, which works with every
+  install.
+- `SECURITY.md` says how to report a vulnerability, what is signed and how to check it.
+  `.github/allowed_signers` holds the key that signs the commits on `main` and the release tags.
+- When `robolease-admin repair --apply` cannot save the store, it removes the copy it just made and
+  leaves the store as it was. A copy it cannot remove is named as left behind.
+- `robolease release` names a lease of a kind it does not know that it leaves whether that lease is
+  held, releasing or starting, where it named only a held one, and says the lease is left as it is.
+  `acquire --slot` on such a lease that is starting is refused as it is on a held one.
+- `robolease-admin repair` on a store whose `schema` is below 1 says it has a schema this version
+  does not read, rather than that a newer version wrote it. It still leaves that store as it was.
+- The package's license is the SPDX expression `MIT`, which needs setuptools 77.0.3 or newer to
+  build.
+
 ## 0.1.0
 
 The first release.

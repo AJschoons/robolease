@@ -1,12 +1,13 @@
 [build-system]
-requires = ["setuptools>=61"]
+requires = ["setuptools>=77.0.3"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "robolease"
 description = "Lease simulators and devices to agents, scripts, and people."
 readme = "README.md"
-license = {text = "MIT"}
+license = "MIT"
+license-files = ["LICENSE"]
 requires-python = ">=3.9"
 dynamic = ["version"]
 
@@ -15,7 +16,13 @@ robolease = "robolease.cli:main"
 robolease-admin = "robolease.admin:main"
 
 [tool.setuptools]
-packages = ["robolease", "robolease.drivers"]
+packages = ["robolease", "robolease.drivers", "robolease.skills"]
+
+[tool.setuptools.package-dir]
+"robolease.skills" = "skills"
+
+[tool.setuptools.package-data]
+"robolease.skills" = ["*/SKILL.md"]
 
 [tool.setuptools.dynamic]
 version = {attr = "robolease.__version__"}

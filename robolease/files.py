@@ -75,6 +75,21 @@ def replace_whole(path, document):
         raise Unreadable(path, error.strerror or type(error).__name__) from None
 
 
+def replace_bytes(path, data):
+    """Writes `data` beside `path`, then replaces `path`, as `replace_whole` does; the partial file
+    carries the pid so it is never a name the caller chose."""
+    partial = "%s.%d.tmp" % (path, os.getpid())
+    try:
+        with open(partial, "wb") as f:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(partial, path)
+    except OSError as error:
+        _remove_if_present(partial)
+        raise Unreadable(path, error.strerror or type(error).__name__) from None
+
+
 def create_whole(path, document):
     """Writes `document` at `path` only where no file is, as `create_bytes` does."""
     create_bytes(path, (json.dumps(document, indent=2) + "\n").encode("utf-8"))

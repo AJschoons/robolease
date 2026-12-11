@@ -820,11 +820,12 @@ def release(options):
     # A supplied listing is read before the mark, so a file it cannot use changes nothing.
     supplied = None if pool_spec is None or options.listing is None else listing.supplied(options.listing)
     with store.locked(state_dir()) as locked_store:
-        chosen = broker.held_leases(locked_store.leases, owner, options.slot)
-        kept = [lease for lease in chosen if broker.is_unknown_kind(lease)]
-        chosen = [lease for lease in chosen if not broker.is_unknown_kind(lease)]
+        chosen = [lease for lease in broker.held_leases(locked_store.leases, owner, options.slot)
+                  if not broker.is_unknown_kind(lease)]
+        kept = broker.unknown_kind_leases(locked_store.leases, owner, options.slot)
         if options.keep_pid_evidence:
             chosen = [lease for lease in chosen if lease["evidence"]["type"] == broker.TIME_LIMIT_EVIDENCE]
+            kept = [lease for lease in kept if lease["evidence"]["type"] == broker.TIME_LIMIT_EVIDENCE]
         refuse_misplaced([] if pool_spec is None else pool_spec.rows, locked_store)
         if options.no_shutdown and any(emulators.is_emulator(lease) for lease in chosen):
             raise UsageError("--no-shutdown is refused: an %s lease's emulator is stopped when it is given back"
@@ -850,7 +851,7 @@ def release(options):
     shut_down_in_turn(in_slot_order(remaining + abandoned), [])
     for lease in kept:
         sys.stderr.write("robolease release: slot %d's lease is of the kind %s, which this version does not know; "
-                         "it was left held. robolease-admin release --force --slot %d removes it.\n"
+                         "it was left as it is. robolease-admin release --force --slot %d removes it.\n"
                          % (lease["slot"], lease["kind"], lease["slot"]))
     return exits.OK
 

@@ -9,7 +9,8 @@ process, whose start time the fake `ps` gives as `STARTED`."""
 import unittest
 
 from tests.lease_harness import (
-    CLOCK, GONE_PID, OWNER, STARTED, LeaseTestCase, device_id, lease, pid_evidence, row, sim,
+    CLOCK, GONE_PID, OWNER, STARTED, LeaseTestCase, device_id, lease, lines_with, pid_evidence, row, sim,
+    time_limit,
 )
 
 KEEP = "--keep-pid-evidence"
@@ -83,6 +84,45 @@ class HoldsOnlyPidEvidence(KeepPool):
     def test_keeps_the_lease_and_shuts_nothing_down__when_its_pid_is_gone(self):
         """a gone pid is not read: the lease stays, and this `release` does not reap its own caller's lease (D3 "Whether that pid is alive is not read"; row 13)"""
         self.assertKept(pid_evidence(GONE_PID, STARTED))
+
+
+# MARK: - robolease-035 U1 · D7 R4: the unknown-kind line with --keep-pid-evidence
+
+VISION_KIND = "vision-simulator"
+FORCE_COMMAND = "robolease-admin release --force"
+FORCE_LINE_2 = "robolease-admin release --force --slot 2"
+
+
+def vision_lease(evidence):
+    """`session-abc`'s held lease on slot 2 of the kind `vision-simulator`, which this version does
+    not know: `runtime` null, device `<92>`, with `evidence`."""
+    entry = lease(2, "Example Vision", 92, owner=OWNER, runtime=None, evidence=evidence, clock=CLOCK)
+    entry["kind"] = VISION_KIND
+    return entry
+
+
+class UnknownKindWithKeepPidEvidence(KeepPool):
+
+    def test_prints_no_force_line_and_keeps_it__for_an_unknown_kind_lease_that_records_a_process(self):
+        """`--keep-pid-evidence` leaves a lease that records a process whatever its kind, so a line telling its owner to force-release it is noise on every session end (D7 R4 "with `--keep-pid-evidence`, no line is printed for an unknown-kind lease that records a process")"""
+        kept = vision_lease(pid_evidence(self.pid, STARTED))
+        self.given_store(kept)
+
+        result = self.release(OWNER, KEEP)
+
+        self.assertEqual((0, [], [kept]), (result.returncode, lines_with(result.stderr, FORCE_COMMAND),
+                                           self.stored_leases()), result.stderr)
+
+    def test_prints_the_force_line_for_slot_2_and_keeps_it__for_an_unknown_kind_lease_on_a_time_limit(self):
+        """a time-limit lease is one `--keep-pid-evidence` would give back, so its owner is told it was left (D7 R4 "and the line is printed for one that records a time limit") — green on arrival"""
+        kept = vision_lease(time_limit(43200))
+        self.given_store(kept)
+
+        result = self.release(OWNER, KEEP)
+
+        self.assertEqual((0, 1, 1, [kept]),
+                         (result.returncode, len(lines_with(result.stderr, FORCE_COMMAND)),
+                          len(lines_with(result.stderr, FORCE_LINE_2)), self.stored_leases()), result.stderr)
 
 
 if __name__ == "__main__":

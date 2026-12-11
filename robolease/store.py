@@ -55,7 +55,9 @@ class Aside:
 
 class Examined:
     """What a read of the store found: the sound entries, kept in their order, what fails, and the
-    problem of a store or entry whose `schema` is an integer this version does not write."""
+    problem of a store or entry whose `schema` is an integer this version does not write, with
+    whether any such `schema` is above the one it writes. The entry lists are filled only when the
+    file is a JSON object whose own `schema` is this version's."""
 
     def __init__(self):
         self.leases = []
@@ -63,8 +65,9 @@ class Examined:
         self.reservations = []
         self.other_keys = {}
         self.set_aside = []
-        self.newer = None
-        self.newer_list = None
+        self.other_schema = None
+        self.other_schema_list = None
+        self.is_newer = False
 
 
 # Each list: its entries' schema, and the problem `_read` names for an entry of it that fails.
@@ -105,18 +108,19 @@ def locked(state_dir):
 def _read(path):
     """The store's leases, tickets and reservations, and its other top-level keys; a missing
     `waiters` or `reservations` key is an empty list. A store that `repair --apply` would change
-    raises `Broken`; one a newer version wrote raises `files.Unreadable`."""
+    raises `Broken`; one with a `schema` this version does not write, above or below its own,
+    raises `files.Unreadable`."""
     data = files.read_bytes(path)
     if data is None:
         return [], [], [], {}
     found = examine(path, data)
     problems = [(_problem_rank(aside.list_name, aside.is_repeat), aside.problem) for aside in found.set_aside]
-    if found.newer is not None:
-        problems.append((_problem_rank(found.newer_list, False), found.newer))
+    if found.other_schema is not None:
+        problems.append((_problem_rank(found.other_schema_list, False), found.other_schema))
     if not problems:
         return found.leases, found.waiters, found.reservations, found.other_keys
     problem = min(problems, key=lambda ranked: ranked[0])[1]
-    raise (Broken if found.newer is None else files.Unreadable)(path, problem)
+    raise (Broken if found.other_schema is None else files.Unreadable)(path, problem)
 
 
 def examine(path, data):
@@ -133,7 +137,8 @@ def examine(path, data):
                                      is_repeat=False))
         return found
     if document["schema"] != SCHEMA:
-        found.newer = NOT_A_STORE
+        found.other_schema = NOT_A_STORE
+        found.is_newer = document["schema"] > SCHEMA
         return found
     lists = {}
     for name, schema, problem in LISTS:
@@ -142,10 +147,12 @@ def examine(path, data):
             found.set_aside.append(Aside(name, None, None, "it is not a list",
                                          NOT_A_STORE if name == "leases" else problem, is_repeat=False))
             entries = []
-        if found.newer is None and any(isinstance(entry, dict) and files.is_integer(entry.get("schema"))
-                                       and entry["schema"] != schema for entry in entries):
-            found.newer = problem
-            found.newer_list = name
+        others = [entry["schema"] for entry in entries if isinstance(entry, dict)
+                  and files.is_integer(entry.get("schema")) and entry["schema"] != schema]
+        if others and found.other_schema is None:
+            found.other_schema = problem
+            found.other_schema_list = name
+        found.is_newer = found.is_newer or any(other > schema for other in others)
         lists[name] = entries
     found.leases = _sound_leases(found, lists["leases"])
     found.waiters = _sound_tickets(found, lists["waiters"])

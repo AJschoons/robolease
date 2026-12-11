@@ -123,5 +123,18 @@ class AgentsAndChangelog(unittest.TestCase):
         self.assertTrue(paragraphs)
 
 
+# MARK: - robolease-035 U1 · docs/cli.md's release section: the line whatever the lease's state (D7)
+
+class ReleaseWhateverItsState(unittest.TestCase):
+
+    def test_says_such_a_lease_is_left_whatever_its_state__under_release(self):
+        """the paragraph on a lease of a kind it does not know speaks of its state, not of a held lease alone — `releasing` and `starting` ones are left and named too (D7 "whatever its state"; R1; U1 "Pages: `docs/cli.md`'s `release` … section[s] say the same") (assumed Q9)"""
+        paragraphs = [one for one in paragraphs_of(section_of("docs/cli.md", "## `robolease release`"))
+                      if re.search(r"(?i)\bkind\b", one) and "robolease-admin release --force" in one]
+
+        self.assertTrue(paragraphs)
+        self.assertRegex(" ".join(paragraphs), r"(?i)\bstates?\b|\breleasing\b|\bstarting\b")
+
+
 if __name__ == "__main__":
     unittest.main()

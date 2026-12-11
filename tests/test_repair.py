@@ -17,9 +17,17 @@ Every command runs as `bin/robolease` or `bin/robolease-admin` under `tests.supp
 up by `tests/lease_harness.py`. Now is the clock seam, `CLOCK` (1795000000). Which stream one of
 `repair`'s lines is on is not pinned (assumed Q1). "No device command" is read from what the fake
 `xcrun`, `adb` and `emulator` recorded."""
+import contextlib
+import errno
+import io
+import json
+import os
 import re
+import tempfile
 import unittest
+from unittest import mock
 
+from robolease import admin, cli
 from tests.fake_xcrun import DEVICE_LIST, operation_of
 from tests.lease_harness import (
     CLOCK, OTHER_OWNER, OWNER, SPEC_VARIABLE, THIRD_OWNER, AndroidTestCase, LeaseTestCase, android_lease,
@@ -1005,6 +1013,290 @@ class AndroidRepair(RepairSteps, AndroidTestCase):
         self.assertEqual(([], adb_before, emulator_before, []),
                          (self.stored_leases(), self.android.adb_calls(), self.android.emulator_calls(),
                           self.device_commands()))
+
+
+# MARK: - robolease-035 U1 · D6: a save that fails after the copy was made removes that copy
+
+# `files.replace_whole` writes `leases.json.tmp` first; a directory of that name fails the save and
+# not the copy, which is written under another name (brief, "What is true at the base", (a)).
+SAVE_PARTIAL = "leases.json.tmp"
+# A copy an earlier `repair --apply` made, an hour before CLOCK.
+EARLIER_COPY_NAME = "leases.json.before-repair-1794996400"
+# D6 "says it was left as it was": the words are the session's (assumed Q2).
+AS_IT_WAS = re.compile(r"(?i)\bas it was\b|\bunchanged\b|\buntouched\b")
+
+
+class SaveFails(RepairCase):
+    """The Example's store (a lease with no `device_id` on slot 5 between two sound leases), and a
+    directory named `leases.json.tmp` in the state directory, so `--apply`'s save fails."""
+
+    def setUp(self):
+        super().setUp()
+        self.before = self.given_example_store()
+        (self.state_dir / SAVE_PARTIAL).mkdir()
+
+    def test_exits_5_with_the_store_byte_for_byte_as_before__when_the_save_fails(self):
+        """a failed save leaves `leases.json` as it was — a half-done repair must not change the store (U1 Example "exit 5, the store's bytes unchanged"; D6 "exit 5; `leases.json` byte for byte as before")"""
+        result = self.repair(APPLY)
+
+        self.assertEqual((5, self.before), (result.returncode, contents_of(self.store_path)), both_streams(result))
+
+    def test_leaves_no_before_repair_file__when_the_save_fails(self):
+        """the copy this call made is removed — a copy beside an unchanged store says a repair happened that did not (U1 Example "no `before-repair` file"; D6 "no `leases.json.before-repair-*` file left")"""
+        result = self.repair(APPLY)
+
+        self.assertEqual((5, []), (result.returncode, self.copies()), both_streams(result))
+
+    def test_prints_one_line_naming_the_store_and_saying_it_was_left_as_it_was__when_the_save_fails(self):
+        """standard error is one line, naming the store's path and saying it was left as it was, with no traceback (D6 "one line on standard error that names the store's path and says it was left as it was") (assumed Q2, Q3)"""
+        result = self.repair(APPLY)
+
+        lines = [line for line in result.stderr.splitlines() if line.strip()]
+        self.assertEqual(1, len(lines), result.stderr)
+        self.assertIn(str(self.store_path), lines[0])
+        self.assertRegex(lines[0], AS_IT_WAS)
+        self.assertNotIn("Traceback", result.stderr)
+
+    def test_keeps_an_earlier_copy_byte_for_byte__when_the_save_fails(self):
+        """an earlier repair's copy is not this call's and stays — it may be the only record of what that repair set aside (D6 "Only the copy this call created is ever removed")"""
+        earlier = b"an earlier copy\n"
+        self.given_bytes(self.state_dir / EARLIER_COPY_NAME, earlier)
+
+        result = self.repair(APPLY)
+
+        self.assertEqual((5, [EARLIER_COPY_NAME], earlier),
+                         (result.returncode, self.copies(), contents_of(self.state_dir / EARLIER_COPY_NAME)),
+                         both_streams(result))
+
+
+class CopyCannotBeRemoved(unittest.TestCase):
+    """In process: the Example's store, a directory named `leases.json.tmp` so the save fails, and
+    `os.remove` failing for the copy's path alone, as a folder that allows adding but not removing would."""
+
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.state_dir = os.path.join(os.path.realpath(scratch.name), "state")
+        os.makedirs(os.path.join(self.state_dir, SAVE_PARTIAL))
+        self.store_path = os.path.join(self.state_dir, "leases.json")
+        self.copy_path = os.path.join(self.state_dir, COPY_NAME)
+        self.before = json.dumps({"schema": 1, "leases": [sound_lease(1, OWNER), without_device_id(5),
+                                                           sound_lease(2)]}).encode("utf-8")
+        with open(self.store_path, "wb") as f:
+            f.write(self.before)
+
+    def repair_apply(self):
+        """`robolease-admin repair --apply` in process, now CLOCK; returns (exit status, standard error)."""
+        real_remove = os.remove
+
+        def remove(path, *args, **kwargs):
+            if os.fspath(path) == self.copy_path:
+                raise PermissionError(errno.EPERM, "fake", path)
+            return real_remove(path, *args, **kwargs)
+        err = io.StringIO()
+        variables = {cli.STATE_VARIABLE: self.state_dir, cli.CLOCK_SEAM: str(CLOCK)}
+        with mock.patch.dict(os.environ, variables), mock.patch.object(os, "remove", remove), \
+                contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
+            status = admin.main([REPAIR, APPLY])
+        return status, err.getvalue()
+
+    def test_exits_5_naming_the_copy_as_left_behind_with_the_store_as_before__when_the_copy_cannot_be_removed(self):
+        """a copy it could not remove is named, so the maintainer knows the file beside the store is not a repair that happened (D6 "If the copy cannot be removed, the line names the copy's path as left behind, exit 5")"""
+        status, err = self.repair_apply()
+
+        lines = [line for line in err.splitlines() if line.strip()]
+        self.assertEqual((5, 1), (status, len(lines)), err)
+        self.assertIn(self.copy_path, lines[0])
+        self.assertIn(self.store_path, lines[0])
+        self.assertRegex(lines[0], r"(?i)\bleft behind\b")
+        self.assertEqual(self.before, contents_of(self.store_path))
+
+
+# MARK: - robolease-035 U1 · D8: the newer-version line only for a schema above 1
+
+NOT_A_STORE_PROBLEM = "not a version 1 lease store"
+LEASE_SHAPE_PROBLEM = "holds a lease that is not the version 1 shape"
+SCHEMA_WORD = re.compile(r"\bschema\b")
+# R7's examples: a store whose `schema` is 0 or -3, and a lease whose `schema` is 0, each with and
+# without `--apply`.
+BELOW_ONE = (
+    ("a store whose schema is 0", {"schema": 0, "leases": [sound_lease(1)]}),
+    ("a store whose schema is -3", {"schema": -3, "leases": [sound_lease(1)]}),
+    ("a lease whose schema is 0", {"schema": 1, "leases": [sound_lease(1), dict(sound_lease(2), schema=0)]}),
+)
+# R6's examples: a store whose `schema` is 2, a lease and a ticket whose `schema` is 2.
+ABOVE_ONE = (
+    ("a store whose schema is 2", {"schema": 2, "leases": [sound_lease(1)]}),
+    ("a lease whose schema is 2", {"schema": 1, "leases": [sound_lease(1), dict(sound_lease(2), schema=2)]}),
+    ("a ticket whose schema is 2", {"schema": 1, "leases": [sound_lease(1)],
+                                    "waiters": [dict(ticket("t-1", OWNER), schema=2)]}),
+)
+# R8's examples: both a schema below 1 and one above it in one store, the one below found first.
+BOTH_SIDES = (
+    ("a lease at 0 ahead of a lease at 2",
+     {"schema": 1, "leases": [dict(sound_lease(1), schema=0), dict(sound_lease(2), schema=2)]}),
+    ("a lease at 0 and a ticket at 2",
+     {"schema": 1, "leases": [dict(sound_lease(1), schema=0)], "waiters": [dict(ticket("t-1", OWNER), schema=2)]}),
+    ("a store at 2 holding a lease at 0", {"schema": 2, "leases": [dict(sound_lease(1), schema=0)]}),
+)
+WITH_AND_WITHOUT_APPLY = ((), (APPLY,))
+
+
+class SchemaBelowOne(RepairCase):
+    """R7: a `schema` that is an integer below 1 is not one a newer version wrote."""
+
+    def test_exits_5_leaving_the_store_and_making_no_copy__for_a_schema_below_1(self):
+        """such a store is left alone, as U30's D12 leaves it: no copy, nothing set aside (D8 R7 "is also left alone with or without `--apply`, exit 5, no copy, nothing set aside") — green on arrival"""
+        for label, document in BELOW_ONE:
+            for args in WITH_AND_WITHOUT_APPLY:
+                with self.subTest(label, args=args):
+                    self.given_document(document)
+                    snapshot = self.store_snapshot()
+
+                    result = self.repair(*args)
+
+                    self.assertLeftAlone(result, snapshot)
+
+    def test_says_the_schema_is_not_one_it_reads_without_saying_newer__for_a_schema_below_1(self):
+        """a line names the store and its `schema`, and no line says "newer" — no version of RoboLease writes a schema below 1, so "newer" sends the maintainer looking for an upgrade that does not exist (U1 Example "a line without 'newer'"; D8 R7 "its line says the `schema` is not one this version reads and does not hold the word 'newer'") (assumed Q6)"""
+        for label, document in BELOW_ONE:
+            for args in WITH_AND_WITHOUT_APPLY:
+                with self.subTest(label, args=args):
+                    self.given_document(document)
+
+                    result = self.repair(*args)
+
+                    text = both_streams(result)
+                    self.assertEqual(5, result.returncode, text)
+                    self.assertNotRegex(text, NEWER)
+                    self.assertEqual(1, len([line for line in lines_with(text, str(self.store_path))
+                                             if SCHEMA_WORD.search(line)]), text)
+
+
+class SchemaAboveOne(RepairCase):
+    """R6: a `schema` that is an integer above 1 is as at the base."""
+
+    def test_exits_5_leaving_the_store_and_saying_a_newer_version_wrote_it__for_a_schema_above_1(self):
+        """left alone, exit 5, no copy, and a line saying a newer version wrote it, naming the store (U1 Example "`\"schema\": 2` → as at the base"; D8 R6) — green on arrival"""
+        for label, document in ABOVE_ONE:
+            for args in WITH_AND_WITHOUT_APPLY:
+                with self.subTest(label, args=args):
+                    self.given_document(document)
+                    snapshot = self.store_snapshot()
+
+                    result = self.repair(*args)
+
+                    self.assertLeftAlone(result, snapshot)
+                    self.assertEqual(1, len(lines_with(both_streams(result), str(self.store_path), kind=NEWER)),
+                                     both_streams(result))
+
+
+class SchemaBothSides(RepairCase):
+    """R8: a store with a `schema` below 1 and one above 1 gets R6's line."""
+
+    def test_says_a_newer_version_wrote_it__for_a_schema_below_1_beside_one_above_1(self):
+        """the newer-version line wins, whichever is found first: a store a newer version touched may need that version (D8 R8 "where a store has both, R6's line is printed") — green on arrival"""
+        for label, document in BOTH_SIDES:
+            for args in WITH_AND_WITHOUT_APPLY:
+                with self.subTest(label, args=args):
+                    self.given_document(document)
+                    snapshot = self.store_snapshot()
+
+                    result = self.repair(*args)
+
+                    self.assertLeftAlone(result, snapshot)
+                    self.assertEqual(1, len(lines_with(both_streams(result), str(self.store_path), kind=NEWER)),
+                                     both_streams(result))
+
+
+class OtherVerbsOnASchemaBelowOne(RepairCase):
+    """D8: every other verb's exit-5 line for such a store is as at the base."""
+
+    def test_says_not_a_version_1_lease_store_and_names_no_repair__for_status_on_a_store_whose_schema_is_0(self):
+        """`status`'s line is the base's, and never says "newer" nor names `repair` (D8 "Every other verb's exit-5 line for these stores is as at the base"; base (c) "not a version 1 lease store") — green on arrival"""
+        before = self.given_document({"schema": 0, "leases": [sound_lease(1)]})
+
+        result = self.status()
+
+        self.assertDoesNotNameRepair(result, self.store_path, before)
+        self.assertEqual(1, len(lines_with(result.stderr, NOT_A_STORE_PROBLEM)), result.stderr)
+        self.assertNotRegex(result.stderr, NEWER)
+
+    def test_says_not_a_version_1_lease_store_and_names_no_repair__for_reap_on_a_store_whose_schema_is_minus_3(self):
+        """the same through `robolease-admin`'s line (D8; base (c)) — green on arrival"""
+        before = self.given_document({"schema": -3, "leases": [sound_lease(1)]})
+
+        result = self.reap()
+
+        self.assertDoesNotNameRepair(result, self.store_path, before)
+        self.assertEqual(1, len(lines_with(result.stderr, NOT_A_STORE_PROBLEM)), result.stderr)
+
+    def test_says_it_holds_a_lease_not_the_version_1_shape__for_status_on_a_lease_whose_schema_is_0(self):
+        """an entry at 0 gives the base's entry line, with no `repair` (D8; base (c) "holds a … that is not the version 1 shape") — green on arrival"""
+        before = self.given_document({"schema": 1, "leases": [sound_lease(1), dict(sound_lease(2), schema=0)]})
+
+        result = self.status()
+
+        self.assertDoesNotNameRepair(result, self.store_path, before)
+        self.assertEqual(1, len(lines_with(result.stderr, LEASE_SHAPE_PROBLEM)), result.stderr)
+
+
+# MARK: - robolease-035 U1 · D9: the whole-file and whole-list lines, pinned and not reworded
+
+# Each list set aside whole, beside sound entries in the others.
+WHOLE_LISTS = (
+    ("leases", {"schema": 1, "leases": {"1": sound_lease(1)}, "waiters": [ticket("t-1", OWNER)]}),
+    ("waiters", {"schema": 1, "leases": [sound_lease(1)], "waiters": None}),
+    ("reservations", {"schema": 1, "leases": [sound_lease(1)], "reservations": 5}),
+)
+
+
+class WholeLines(RepairCase):
+    """D9's pinned words. Green on arrival by design: they pin text the base already prints, and
+    each owes its kill by an edit to `print_set_aside`."""
+
+    def test_says_the_whole_file__for_repair_without_apply_on_a_file_that_is_not_json(self):
+        """the dry run's line for a file set aside whole says `the whole file` (D9 "A test asserts `the whole file` on the line for a file set aside whole … on the dry run") — green on arrival"""
+        self.given_bytes(self.store_path, NOT_JSON)
+
+        result = self.repair()
+
+        self.assertEqual(5, result.returncode, both_streams(result))
+        self.assertEqual(1, len(lines_with(both_streams(result), "the whole file")), both_streams(result))
+
+    def test_says_the_whole_file__for_repair_apply_on_a_file_that_is_not_json(self):
+        """`--apply`'s line for it says `the whole file` (D9 "… and after `--apply`") — green on arrival"""
+        self.given_bytes(self.store_path, NOT_JSON)
+
+        result = self.repair(APPLY)
+
+        self.assertEqual(0, result.returncode, both_streams(result))
+        self.assertEqual(1, len(lines_with(both_streams(result), "the whole file")), both_streams(result))
+
+    def test_says_list_the_whole_list__for_repair_without_apply_on_each_list_that_is_not_a_list(self):
+        """the dry run's line says `<list>, the whole list` for `leases`, `waiters` and `reservations` (D9 "`<list>, the whole list` for each of the three lists, on the dry run") — green on arrival"""
+        for name, document in WHOLE_LISTS:
+            with self.subTest(name):
+                self.given_document(document)
+
+                result = self.repair()
+
+                self.assertEqual(5, result.returncode, both_streams(result))
+                self.assertEqual(1, len(lines_with(both_streams(result), "%s, the whole list" % name)),
+                                 both_streams(result))
+
+    def test_says_list_the_whole_list__for_repair_apply_on_each_list_that_is_not_a_list(self):
+        """`--apply`'s line says `<list>, the whole list` for each of the three (D9 "… and after `--apply`") — green on arrival"""
+        for name, document in WHOLE_LISTS:
+            with self.subTest(name):
+                self.forget_copies()
+                self.given_document(document)
+
+                result = self.repair(APPLY)
+
+                self.assertEqual(0, result.returncode, both_streams(result))
+                self.assertEqual(1, len(lines_with(both_streams(result), "%s, the whole list" % name)),
+                                 both_streams(result))
 
 
 if __name__ == "__main__":

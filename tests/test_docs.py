@@ -23,6 +23,7 @@ ROOT = Path(__file__).resolve().parent.parent
 BIN = ROOT / "bin"
 README = "README.md"
 INSTALL = "docs/install.md"
+AGENTS = "docs/agents.md"
 SPEC = "docs/spec.md"
 CLI = "docs/cli.md"
 PHYSICAL = "docs/physical-devices.md"
@@ -32,7 +33,7 @@ ADAPTER_README = "adapters/claude-code/README.md"
 SECURITY = "SECURITY.md"
 USAGE_SKILL = "skills/robolease/SKILL.md"
 SETUP_SKILL = "skills/robolease-setup/SKILL.md"
-VERSION = "0.1.0"
+VERSION = "0.1.1"
 
 FENCE_OPEN = re.compile(r"^```sh\s*$")
 JSON_FENCE_OPEN = re.compile(r"^```json\s*$")
@@ -68,6 +69,9 @@ FENCES = {
         Skip(NETWORK),  # git clone
         Run(),  # the checkout's commands on PATH, and their version
         Skip("a `claude plugin` command needs Claude Code and the network; this suite runs neither"),
+    ),
+    AGENTS: (
+        Run(),  # robolease-admin skills --to ~/.claude/skills; tests/test_agent_skills.py runs it (robolease-035 D14, D15)
     ),
     SPEC: (
         Run(exits.UNREADABLE_STATE),  # a spec with two rows of one name

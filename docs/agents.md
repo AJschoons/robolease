@@ -14,17 +14,25 @@ yourself, since `robolease-admin converge --apply` creates and deletes simulator
 
 ## Getting them into a harness
 
-Copy a skill's folder from this repository into the folder your harness reads skills from.
-`.agents/skills/` is the
-[convention several harnesses share](https://agentskills.io/client-implementation/adding-skills-support),
-and Claude Code reads `.claude/skills/` in a project and `~/.claude/skills/` for every project
-([its documentation](https://code.claude.com/docs/en/skills)).
+- **Claude Code's plugin** brings the setup skill and its own usage skill, and leases a session its
+  simulator for you; see [the adapter's page](../adapters/claude-code/README.md).
+- **Homebrew** installs both in `$(brew --prefix)/opt/robolease/share/robolease/skills`, which stays
+  put across upgrades. Link each one into your harness's folder, as in
+  `ln -s $(brew --prefix)/opt/robolease/share/robolease/skills/robolease ~/.claude/skills/`.
+- **`npx skills add AJschoons/robolease@v0.1.1`** is [another project's tool](https://github.com/vercel-labs/skills):
+  `-g` installs for your user rather than one project, and `-a` names the agent, as in
+  `npx skills add AJschoons/robolease@v0.1.1 -g -a claude-code`. It collects anonymous usage data,
+  which `DISABLE_TELEMETRY=1` turns off.
+- **`robolease-admin skills --to <folder>`** works with every install. It copies, so after an
+  upgrade, run it again with `--replace`:
 
-Both skills are on `main` and in no release yet, so a Homebrew or `pipx` install of 0.1.0 doesn't
-include them. Copy them from here.
+```sh
+robolease-admin skills --to ~/.claude/skills
+```
 
-Using Claude Code? [The adapter](../adapters/claude-code/README.md) comes with its own skill, and
-leases a session its simulator for you.
+Or copy a skill's folder from this repository: `.agents/skills/` is the
+[convention several harnesses share](https://agentskills.io/client-implementation/adding-skills-support), and Claude Code
+reads `.claude/skills/` in a project and `~/.claude/skills/` for every project ([its documentation](https://code.claude.com/docs/en/skills)).
 
 ## An onboarding prompt
 

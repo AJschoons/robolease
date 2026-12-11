@@ -6,7 +6,14 @@ skill, `skills/robolease-setup/SKILL.md`, is for an agent asked to set RoboLease
 verbs and options the commands have, read from their parsers. The setup skill's `sh` fences run in
 order against the fakes, with the person's `robolease-admin converge --apply` run between the spec
 and the check, as the skill has the person do.
+
+For robolease-035 U3: both skills stay byte for byte as at `96b468a` (D10). The agents page names the
+four routes the skills take, with D14's tokens, and no longer says they are in no release; its one
+`sh` fence, the skills verb into `~/.claude/skills`, runs against the fakes. The install page points
+to that section once and copies none of its lines. The pages' words are the Owner's copy: those
+tests pin what a page must name, not how it is put.
 """
+import hashlib
 import json
 import os
 import re
@@ -17,7 +24,7 @@ from pathlib import Path
 from robolease import admin, cli
 from tests.fake_xcrun import runtime
 from tests.lease_harness import TIMEOUT
-from tests.test_docs import FENCES, PageFences, fences_of, relative_links, sh_fences
+from tests.test_docs import FENCES, LINK, PageFences, fences_of, relative_links, sections, sh_fences
 
 ROOT = Path(__file__).resolve().parent.parent
 BIN = ROOT / "bin"
@@ -43,6 +50,25 @@ PROMPT_LIMIT = 15
 SETUP_RUNTIME = "iOS 27.2"
 SETUP_MODEL = "iPhone 17 Pro"
 SETUP_DEVICE = "Pool Sim 1"
+
+INSTALL_PAGE = "docs/install.md"
+# sha256 of each root skill at `96b468a` (`git show 96b468a:<path> | shasum -a 256`).
+SKILLS_AT_BASE = {
+    USAGE_SKILL: "3aa6e3d957766d31558b0ea1c587448d293b0a9b6b03b1edebfc714e2c8c5ee3",
+    SETUP_SKILL: "9bd2811ab78168bdb427d871b35d78e17f5f61977dedc17dc5244fe1ce50a81d",
+}
+# The four routes (robolease-035 D14).
+VERB_LINE = "robolease-admin skills --to"
+NPX_LINE = "npx skills add AJschoons/robolease@v0.1.1"
+NPX_PROJECT = "https://github.com/vercel-labs/skills"
+FORMULA_FOLDER = "opt/robolease/share/robolease/skills"
+ADAPTER_LINK = "../adapters/claude-code/README.md"
+# The agents page's one `sh` fence, and the folder it copies the skills into, under the scratch HOME.
+AGENTS_FENCE_LINE = "robolease-admin skills --to ~/.claude/skills"
+AGENTS_FENCE_FOLDER = ".claude/skills"
+SKILL_NAMES = ("robolease", "robolease-setup")
+# A folder a harness reads skills from, as a page would spell it.
+SKILLS_FOLDER = re.compile(r"\.claude/skills|\.agents/skills|~/")
 
 
 def read(relpath):
@@ -117,6 +143,31 @@ def commands_in(item):
 
 def options_of(parser):
     return {option for action in parser._actions for option in action.option_strings}
+
+
+def paragraphs_of(relpath):
+    """The page's paragraphs, each joined into one line: split at blank lines, a list item starting a
+    new one, and each fence's body a paragraph of its own."""
+    found, current, in_fence = [], [], False
+    for line in read(relpath).splitlines():
+        closes_fence = in_fence and line.strip() == "```"
+        opens_fence = not in_fence and ANY_FENCE_OPEN.match(line)
+        if (closes_fence or opens_fence or not line.strip() or (not in_fence and line.startswith("- "))) and current:
+            found.append(" ".join(current))
+            current = []
+        if closes_fence or opens_fence:
+            in_fence = not in_fence
+        elif line.strip():
+            current.append(line.strip())
+    if current:
+        found.append(" ".join(current))
+    return found
+
+
+def github_anchor(heading):
+    """The anchor GitHub gives a heading line: its text lowercased, every character but a letter, a
+    digit, a space or a hyphen dropped, and each space a hyphen."""
+    return re.sub(r"[^a-z0-9 -]", "", heading.lstrip("#").strip().lower()).replace(" ", "-")
 
 
 class CommandsTheParsersHave(unittest.TestCase):
@@ -323,6 +374,135 @@ class AgentsPage(unittest.TestCase):
     def test_fits_in_60_lines(self):
         """D14: the page is at most 60 lines"""
         self.assertLessEqual(len(self.text.splitlines()), AGENTS_PAGE_LIMIT)
+
+
+# MARK: - robolease-035 D10 · the root's skills are as at the base
+
+class SkillsAsAtTheBase(unittest.TestCase):
+
+    def test_each_root_skill_is_byte_for_byte_as_at_the_base(self):
+        """`skills/robolease/SKILL.md` and `skills/robolease-setup/SKILL.md` are unchanged since `96b468a` — the one copy of each, read by `npx skills add`, the package and the plugin's copy (robolease-035 D10 "Those two files are not edited by this stack"; Invariants)"""
+        for relpath, digest in SKILLS_AT_BASE.items():
+            with self.subTest(relpath):
+                self.assertEqual(digest, hashlib.sha256((ROOT / relpath).read_bytes()).hexdigest())
+
+
+# MARK: - robolease-035 D14 · the agents page names the four routes
+
+class AgentsPageRoutes(unittest.TestCase):
+    """The words are the Owner's copy; each test pins a token D14's bound names."""
+
+    def setUp(self):
+        self.text = read(AGENTS_PAGE)
+        self.flat = " ".join(self.text.split())
+        self.items = code_items(AGENTS_PAGE)
+        self.paragraphs = paragraphs_of(AGENTS_PAGE)
+
+    def test_no_longer_says_the_skills_are_in_no_release(self):
+        """the sentence that the skills are "in no release" is gone — 0.1.1 carries them (robolease-035 D14 "replacing the sentence that the skills are in no release")"""
+        self.assertNotIn("in no release", self.flat)
+
+    def test_names_no_0_1_0(self):
+        """the page no longer names 0.1.0 — its one mention was the install that lacked the skills (robolease-035 "What is true at the base": `docs/agents.md:23`; D14)"""
+        self.assertNotIn("0.1.0", self.text)
+
+    def test_names_the_plugin_route__with_the_setup_skill_and_the_adapters_page(self):
+        """a paragraph links the adapter's page and names the setup skill the plugin brings (robolease-035 D14 "(1) the plugin: which skills it brings (D16), with a link to the adapter's page") (assumed Q11)"""
+        self.assertTrue([one for one in self.paragraphs
+                         if "](%s)" % ADAPTER_LINK in one and re.search(r"(?i)robolease-setup|setup skill", one)],
+                        self.paragraphs)
+
+    def test_names_the_formulas_folder__through_the_opt_path(self):
+        """the page names `…/opt/robolease/share/robolease/skills`, where the formula puts the skills, by the path that survives an upgrade (robolease-035 D14 "(2) Homebrew: the folder the formula installs them in"; D17) (assumed Q2)"""
+        self.assertIn(FORMULA_FOLDER, self.text)
+
+    def test_gives_a_link_line_from_the_formulas_folder(self):
+        """a code line starts `ln -s` and links from the formula's folder (robolease-035 D14 "and the link line of D17") (assumed Q2)"""
+        self.assertTrue([item for item in self.items if item.startswith("ln -s ") and FORMULA_FOLDER in item], self.items)
+
+    def test_names_npx_skills_add_at_the_v0_1_1_tag(self):
+        """a code line holds `npx skills add AJschoons/robolease@v0.1.1` — that tool pins a release as `owner/repo@tag` (robolease-035 D14 "(3) `npx skills add AJschoons/robolease@v0.1.1`")"""
+        self.assertTrue([item for item in self.items if NPX_LINE in item], self.items)
+
+    def test_gives_npx_its_g_and_a_options(self):
+        """the page's code names `-g` and `-a` (robolease-035 D14 "with its `-g` and `-a` options"; outside facts: `-g` installs to the user directory, `-a` names the agent)"""
+        words = {word for item in self.items for word in item.split()}
+
+        self.assertEqual(set(), {"-g", "-a"} - words)
+
+    def test_says_npx_collects_usage_data__and_names_disable_telemetry(self):
+        """the page says the tool collects usage data and names `DISABLE_TELEMETRY`, the variable that turns it off (robolease-035 D14 "that it collects usage data and the variable that turns that off")"""
+        self.assertEqual((True, True), ("usage data" in self.flat.lower(), "DISABLE_TELEMETRY" in self.text))
+
+    def test_links_the_npx_tools_own_project(self):
+        """the page links `github.com/vercel-labs/skills` — `npx skills add` is another project's tool, and its documentation is the source (robolease-035 D14 "said to be another project's tool … each from that tool's documentation") (assumed Q8)"""
+        self.assertIn(NPX_PROJECT, self.text)
+
+    def test_claims_no_folder_for_npx(self):
+        """no paragraph or fence that names `npx` names a skills folder or a home path — where that tool writes is in no source read (robolease-035 D14 "and nothing about where it writes"; "Not found") (assumed Q9)"""
+        about_npx = [one for one in self.paragraphs if "npx" in one]
+        self.assertTrue(about_npx, "the page names no `npx`")
+
+        self.assertEqual([], [one for one in about_npx if SKILLS_FOLDER.search(one)])
+
+    def test_names_the_skills_verb_with_to(self):
+        """a code line holds `robolease-admin skills --to` (robolease-035 D14 "(4) `robolease-admin skills --to <folder>`")"""
+        self.assertTrue([item for item in self.items if VERB_LINE in item], self.items)
+
+    def test_names_replace__beside_an_upgrade(self):
+        """a paragraph names `--replace` and an upgrade — a copy goes stale when RoboLease is upgraded (robolease-035 D14 "with `--replace` after an upgrade") (assumed Q10)"""
+        self.assertTrue([one for one in self.paragraphs if "--replace" in one and re.search(r"(?i)\bupgrad", one)],
+                        self.paragraphs)
+
+
+class AgentsPageFences(PageFences):
+    """The agents page's one `sh` fence, the skills verb into `~/.claude/skills`, run from the
+    checkout's `bin` in a scratch HOME (robolease-035 D15)."""
+
+    page = AGENTS_PAGE
+
+    def fence_env(self):
+        env = super().fence_env()
+        env["PATH"] = str(BIN) + os.pathsep + env["PATH"]
+        return env
+
+    def test_its_fence_is_the_skills_verb_into_the_home_skills_folder(self):
+        """the page's `sh` fence holds `robolease-admin skills --to ~/.claude/skills` — the line a Claude Code user copies (robolease-035 D14 (4), D15; outside facts: Claude Code reads `~/.claude/skills/<name>/SKILL.md`) (assumed Q1)"""
+        self.assertEqual([[AGENTS_FENCE_LINE]], [fence.splitlines() for fence in sh_fences(self.page)])
+
+    def test_its_fence_copies_both_skills__byte_for_byte(self):
+        """run in a scratch HOME, the fence exits 0 and leaves each root skill's bytes at `~/.claude/skills/<name>/SKILL.md` (robolease-035 D12 S1, D15 "run against the fakes where it is a `robolease` or `robolease-admin` line") (assumed Q1)"""
+        self.assertTrue(sh_fences(self.page), "%s has no sh fence" % self.page)
+
+        self.run_fence(0)
+
+        for name in SKILL_NAMES:
+            with self.subTest(name):
+                written = self.home / AGENTS_FENCE_FOLDER / name / "SKILL.md"
+                self.assertEqual((ROOT / "skills" / name / "SKILL.md").read_bytes(),
+                                 written.read_bytes() if written.is_file() else None)
+
+
+# MARK: - robolease-035 D14 · the install page points to the routes once
+
+class InstallPagePointsToTheRoutes(unittest.TestCase):
+
+    def setUp(self):
+        self.text = read(INSTALL_PAGE)
+
+    def test_links_the_agents_pages_routes_section_once(self):
+        """the install page has one link to `agents.md`, to the section that names the skills verb — a reader of the install page finds the skills (robolease-035 D14 "`docs/install.md` gains one pointer to that section") (assumed Q14)"""
+        heading = next((one for one, body in sections(AGENTS_PAGE).items() if VERB_LINE in body), None)
+        self.assertIsNotNone(heading, "no `## ` section of %s names `%s`" % (AGENTS_PAGE, VERB_LINE))
+
+        self.assertEqual(["agents.md#" + github_anchor(heading)],
+                         [target for target in LINK.findall(self.text) if target.split("#")[0] == "agents.md"])
+
+    def test_holds_no_copy_of_the_route_lines(self):
+        """the install page holds none of the routes' lines — a second copy drifts from the first (robolease-035 D14 "no second copy of the lines")"""
+        for line in ("npx skills add", "robolease-admin skills", "ln -s", "share/robolease/skills"):
+            with self.subTest(line):
+                self.assertNotIn(line, self.text)
 
 
 if __name__ == "__main__":

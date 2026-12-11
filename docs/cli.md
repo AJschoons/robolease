@@ -153,8 +153,9 @@ A simulator is shut down, and an emulator is stopped, saving its snapshot first.
 is left as it is: what its holder installed or started on it stays. A reservation stays. An owner
 with no lease is exit 0, and so is a release with no spec, which gives back what the store holds.
 
-A lease of a kind this version does not know is not given back:
-`release` leaves it held, says so in one line on standard error, and exits 0.
+A lease of a kind this version does not know is not given back, whatever its state:
+`release` leaves it as it is, names its slot in one line on standard error, and exits 0. With
+`--keep-pid-evidence`, that line is printed only for such a lease that records no process.
 `robolease-admin release --force --slot N` removes it.
 
 ## `robolease status`
@@ -289,7 +290,9 @@ Without `--apply` it prints one line for each entry it would set aside: its list
 list counted from 1, its slot when it has one, and why. It changes nothing and exits 5. With `--apply` it first copies
 `leases.json` byte for byte to `leases.json.before-repair-<seconds>` beside it, then saves the store
 without those entries, prints the copy's path and each entry set aside, and exits 0. A copy's name
-that is already taken, or a copy that cannot be made, is exit 5 with the store left as it was.
+that is already taken, or a copy that cannot be made, is exit 5 with the store left as it was. If
+the save fails after the copy is made, `repair` removes that copy, leaves the store as it was, and
+exits 5; a copy it cannot remove is named as left behind.
 
 It sets aside a lease, ticket or reservation that is not in the shape this version reads, both leases
 on a slot that two leases name, both tickets that share one value, and of two reservations on one
@@ -298,8 +301,9 @@ object or has no `schema` it can read; the store then starts empty. It keeps eve
 its place, a lease or ticket of a kind this version does not know, and a top-level key it does not
 know. A device whose lease is set aside is left as it is: `repair` runs no device command.
 
-A store, or an entry in one, whose `schema` is a whole number other than 1 was written by a newer
-version: `repair` leaves the store as it is, makes no copy, and exits 5. With nothing to set aside, or
+A store, or an entry in one, whose `schema` is a whole number above 1 was written by a newer
+version: `repair` leaves the store as it is, makes no copy, says so, and exits 5. A `schema` below 1
+is left the same way, and the line says only that this version does not read it. With nothing to set aside, or
 no store, it says so and exits 0. It reads no spec and no listing, and reaps nothing.
 
 ## `robolease-admin reserve` and `robolease-admin unreserve`
@@ -317,6 +321,29 @@ no spec is exit 4.
 
 `unreserve` exits 0 whether or not the slot was reserved. It reads no spec and no listing.
 
+## `robolease-admin skills`
+
+Copies the agent skills this install holds into a folder, one `<name>/SKILL.md` per skill.
+
+```
+robolease-admin skills --to DIR [--replace]
+```
+
+`--to DIR` is required and has no default: it is the folder the skills are copied into. It
+makes `DIR` and each skill's folder when they are missing, prints the path of each file it writes,
+and exits 0. A skill whose file already holds the same bytes is left as it is, and its line says it
+is unchanged. A skill file that differs, say from an older install, stops the whole copy: nothing is
+written, each such file is named, and it exits 5. With `--replace` it writes over those files and
+no other. A symbolic link at `DIR/<name>` or `DIR/<name>/SKILL.md`, a file where a skill's folder
+goes, or a folder where its `SKILL.md` goes stops the whole copy the same way, with or without
+`--replace`: it is named, nothing is written, and it exits 5. A folder it cannot make or write is
+one line and exit 5, and so is an install that holds no skills. An empty `DIR`, which
+`--to "$X"` gives when `X` is unset, is a usage error, exit 2, and nothing is written.
+
+The skills come from the installed package, or from the checkout's own `skills/` when it runs from
+a checkout. It copies and never links, so after an upgrade `--replace` brings the copies up to
+date. It reads no spec, no store, and no listing.
+
 ## Exit codes
 
 | Code | Means |
@@ -326,7 +353,7 @@ no spec is exit 4.
 | `2` | A usage error: an option the verb does not take, a value out of its form, two options that do not go together, or a slot the spec has no row for |
 | `3` | No device can be leased for the request now (`acquire`, `run`); a slot with a lease (`reserve`) |
 | `4` | No pool: no spec, no device of the spec listed, no row of a requested physical kind, or a device listing that cannot be read |
-| `5` | A file cannot be used: the spec, the store or a listing is malformed or unreadable, or `init` finds a file in its way. The file is left as it was. When `robolease-admin repair` can mend the store, the line names it |
+| `5` | A file cannot be used: the spec, the store or a listing is malformed or unreadable, or `init` or `skills` finds a file in its way. The file is left as it was. When `robolease-admin repair` can mend the store, the line names it |
 | `6` | An emulator did not start (`acquire`, `run`) |
 | `7` | An internal error: something went wrong that no other code names. One line names the command and the error's type |
 

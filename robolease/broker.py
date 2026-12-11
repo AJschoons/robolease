@@ -445,15 +445,16 @@ def acquire_without_runtime(slots, leases, owner, slot_number, evidence, cwd, no
     """Grants `owner` slot `slot_number` from `slots`, which are its kind's, or, when it is None, the
     lowest free hardware slot. An owner holding the slot asked for, or for a kind request any of the
     kind, renews its lowest such lease, usable or not; otherwise the new lease is added beside any
-    the owner holds. An owner whose lease on the slot asked for is still starting is not granted it
-    again. A new slot is never one a ticket `ahead` holds back. Returns Granted, StillStarting,
+    the owner holds. An owner whose lease of a known kind on the slot asked for is still starting is
+    not granted it again. A new slot is never one a ticket `ahead` holds back. Returns Granted, StillStarting,
     Exhausted when a device the request could have is held, reserved or held back, else Unavailable."""
     renewable = renewable_leases(slots, leases, owner, slot_number)
     if renewable:
         renewable[0].update(renewed_at=now, evidence=evidence, cwd=cwd)
         return Granted(renewable[0])
     if slot_number is not None and any(lease["owner"] == owner and lease["slot"] == slot_number
-                                       and lease["state"] == STARTING for lease in leases):
+                                       and lease["state"] == STARTING and not is_unknown_kind(lease)
+                                       for lease in leases):
         return StillStarting(slot_number)
     outcome = grant_without_runtime(slots, leases, owner, 1, slot_number, evidence, cwd, now, ahead)
     if isinstance(outcome, Granted):
@@ -522,6 +523,14 @@ def held_leases(leases, owner, slot):
     """`owner`'s held leases in slot order, only the one on `slot` when it is not None."""
     return sorted((lease for lease in leases
                    if lease["owner"] == owner and lease["state"] == HELD and slot in (None, lease["slot"])),
+                  key=lambda lease: lease["slot"])
+
+
+def unknown_kind_leases(leases, owner, slot):
+    """`owner`'s leases of a kind this version does not know, whatever their state, in slot order,
+    only the one on `slot` when it is not None."""
+    return sorted((lease for lease in leases
+                   if lease["owner"] == owner and is_unknown_kind(lease) and slot in (None, lease["slot"])),
                   key=lambda lease: lease["slot"])
 
 

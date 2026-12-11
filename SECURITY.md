@@ -9,16 +9,16 @@ Fixes go into the latest release.
 
 ## Signed commits and tags
 
-Every commit on `main` since December 1, 2026, and the release tag `v0.1.0`, carry an SSH
+Every commit on `main` since December 1, 2026, and every release tag from `v0.1.0` on, carry an SSH
 signature. The commits before that date aren't signed, and they stay as they are. A GitHub ruleset
 on `main` requires signed commits and blocks force pushes and deletion, and a ruleset on `v*` tags
 blocks deleting them.
 
 [`.github/allowed_signers`](.github/allowed_signers) holds the signing key. From a clone on `main`,
-with Git 2.34 or newer, these check the release tag and the newest commit:
+with Git 2.34 or newer, these check the `v0.1.1` tag and the newest commit:
 
 ```sh
-git -c gpg.ssh.allowedSignersFile=.github/allowed_signers verify-tag v0.1.0
+git -c gpg.ssh.allowedSignersFile=.github/allowed_signers verify-tag v0.1.1
 git -c gpg.ssh.allowedSignersFile=.github/allowed_signers verify-commit HEAD
 ```
 

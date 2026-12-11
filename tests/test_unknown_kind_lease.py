@@ -12,6 +12,7 @@ Every command runs as `bin/robolease` or `bin/robolease-admin` under `tests.supp
 up by `tests/lease_harness.py`. Now is the clock seam, `CLOCK`. "No device command" is read from what
 the fake `xcrun`, `adb` and `emulator` recorded."""
 import re
+import shutil
 import unittest
 
 from tests.lease_harness import (
@@ -738,6 +739,202 @@ class UnknownKindStillChecked(TwoSimPool):
         self.given_store(unknown_lease(), unknown_lease(owner=THIRD_OWNER))
 
         self.assertRefused()
+
+
+# MARK: - robolease-035 U1 · D7: release names every unknown-kind lease it leaves, whatever its state
+
+VISION_KIND = "vision-simulator"  # U1's Example
+FORCE_COMMAND = "robolease-admin release --force"
+FORCE_LINE_1 = "robolease-admin release --force --slot 1"
+HELD_WORD = re.compile(r"(?i)\bheld\b")
+STILL_STARTING = re.compile(r"(?i)still starting")
+
+
+def vision_lease(slot=2, owner=OWNER, **fields):
+    """U1's Example lease: `session-abc`'s, of the kind `vision-simulator`, on `slot` (device `<92>` on
+    slot 2, `<91>` on slot 1); `fields` (its `state` and that state's time) as given."""
+    return unknown_lease(slot=slot, owner=owner, kind=VISION_KIND, name="Example Vision %d" % slot,
+                         device_id=device_id(90 + slot), **fields)
+
+
+def releasing(slot=2, owner=OWNER):
+    """`vision_lease` in the state `releasing`, marked 30 s before CLOCK."""
+    return vision_lease(slot, owner, state="releasing", releasing_at=CLOCK - 30)
+
+
+def starting(slot=2, owner=OWNER):
+    """`vision_lease` in the state `starting`, started 30 s before CLOCK."""
+    return vision_lease(slot, owner, state="starting", starting_at=CLOCK - 30)
+
+
+class LeftWhateverItsState(TwoSimPool):
+    """R1, R3: the owner's `release` of an unknown-kind lease that is `releasing` or `starting`."""
+
+    def assertOneForceLineForSlot2(self, result):
+        """Exit 0, and one line on standard error holding `robolease release`, slot 2, the kind and
+        `robolease-admin release --force --slot 2`, and no other force line. Returns the line."""
+        self.assertEqual(0, result.returncode, result.stderr)
+        lines = lines_with(result.stderr, FORCE_COMMAND)
+        self.assertEqual(1, len(lines), result.stderr)
+        self.assertIn(FORCE_LINE_2, lines[0])
+        self.assertIn("robolease release", lines[0])
+        self.assertIn(VISION_KIND, lines[0])
+        self.assertTrue(lines_naming(lines[0], 2), lines[0])
+        return lines[0]
+
+    def test_exits_0_and_keeps_it_unchanged__for_release_by_the_owner_of_a_releasing_lease(self):
+        """a `releasing` unknown-kind lease is left as it was, as a `held` one is (D7 R1 "exits 0, and leaves the stored lease unchanged") — green on arrival"""
+        tv = releasing()
+        self.given_store(tv)
+
+        result = self.release(OWNER)
+
+        self.assertEqual((0, [tv]), (result.returncode, self.stored_leases()), result.stderr)
+
+    def test_prints_one_line_naming_the_command_slot_2_the_kind_and_the_force_release__for_a_releasing_lease(self):
+        """the owner is told the lease on slot 2 was left and how to remove it — told nothing, they think the slot is free (U1 Example "one line naming slot 2 and `robolease-admin release --force --slot 2`"; D7 R1; D7 "The line still holds the command's name, the slot number, the kind text and `robolease-admin release --force --slot N`")"""
+        self.given_store(releasing())
+
+        result = self.release(OWNER)
+
+        self.assertOneForceLineForSlot2(result)
+
+    def test_does_not_say_held__in_the_line_for_a_releasing_lease(self):
+        """the line does not call a `releasing` lease held — a line that is false of the lease's state misleads whoever reads it (U1 Example "without the word 'held'"; D7 R3)"""
+        self.given_store(releasing())
+
+        result = self.release(OWNER)
+
+        self.assertNotRegex(self.assertOneForceLineForSlot2(result), HELD_WORD)
+
+    def test_exits_0_and_keeps_it_unchanged__for_release_by_the_owner_of_a_starting_lease(self):
+        """a `starting` unknown-kind lease is left as it was (D7 R1 "or `starting`") — green on arrival"""
+        tv = starting()
+        self.given_store(tv)
+
+        result = self.release(OWNER)
+
+        self.assertEqual((0, [tv]), (result.returncode, self.stored_leases()), result.stderr)
+
+    def test_prints_one_line_naming_the_command_slot_2_the_kind_and_the_force_release__for_a_starting_lease(self):
+        """the same line for a `starting` lease (D7 R1)"""
+        self.given_store(starting())
+
+        result = self.release(OWNER)
+
+        self.assertOneForceLineForSlot2(result)
+
+    def test_does_not_say_held__in_the_line_for_a_starting_lease(self):
+        """the line does not call a `starting` lease held (D7 R3)"""
+        self.given_store(starting())
+
+        result = self.release(OWNER)
+
+        self.assertNotRegex(self.assertOneForceLineForSlot2(result), HELD_WORD)
+
+    def test_prints_a_line_for_each__for_release_by_the_owner_of_a_releasing_lease_on_1_and_a_starting_one_on_2(self):
+        """each lease `release` leaves gets its own line, and both stay as they were (D7 "D10's line is printed for every unknown-kind lease of the owner's that `release` leaves, whatever its state")"""
+        leases = [releasing(1), starting(2)]
+        self.given_store(*leases)
+
+        result = self.release(OWNER)
+
+        self.assertEqual((0, 1, 1, 2, leases),
+                         (result.returncode, len(lines_with(result.stderr, FORCE_LINE_1)),
+                          len(lines_with(result.stderr, FORCE_LINE_2)), len(lines_with(result.stderr, FORCE_COMMAND)),
+                          self.stored_leases()), result.stderr)
+
+
+class LeftOnTheSlotAsked(TwoSimPool):
+    """R2: `--slot N` limits the line to slot N."""
+
+    def test_prints_only_slot_2s_line__for_release_slot_2_by_the_owner_of_unknown_kind_leases_on_1_and_2(self):
+        """`--slot 2` names slot 2's lease and not slot 1's, and both stay (D7 R2 "`--slot N` limits the line to slot N")"""
+        leases = [releasing(1), starting(2)]
+        self.given_store(*leases)
+
+        result = self.release(OWNER, "--slot", "2")
+
+        self.assertEqual((0, [], 1, leases),
+                         (result.returncode, lines_with(result.stderr, FORCE_LINE_1),
+                          len(lines_with(result.stderr, FORCE_LINE_2)), self.stored_leases()), result.stderr)
+
+    def test_prints_no_force_line__for_release_slot_1_by_the_owner_of_a_simulator_on_1_and_a_releasing_lease_on_2(self):
+        """`--slot 1` gives back slot 1's simulator and says nothing of slot 2 (D7 R2) — green on arrival"""
+        self.given_store(lease(1, "Example Sim 1", 1, owner=OWNER, clock=CLOCK), releasing(2))
+
+        result = self.release(OWNER, "--slot", "1")
+
+        self.assertEqual((0, []), (result.returncode, lines_with(result.stderr, FORCE_COMMAND)), result.stderr)
+
+
+class OthersAsEver(TwoSimPool):
+    """D7: "No other lease is released, renewed or touched differently"."""
+
+    def test_gives_back_slot_1_and_keeps_the_releasing_lease_on_2__for_release_by_an_owner_of_both(self):
+        """the owner's simulator on slot 1 is given back and shut down as ever; the `releasing` unknown-kind lease stays (D7 "No other lease is released, renewed or touched differently") — green on arrival"""
+        tv = releasing(2)
+        self.given_store(lease(1, "Example Sim 1", 1, owner=OWNER, clock=CLOCK), tv)
+
+        result = self.release(OWNER)
+
+        self.assertEqual((0, [tv], [device_id(1)]), (result.returncode, self.stored_leases(), self.shutdowns()),
+                         result.stderr)
+
+    def test_prints_no_force_line__for_release_by_the_owner_of_a_releasing_simulator_lease(self):
+        """a `releasing` lease of a kind this version knows gets no such line: the line is for a kind it does not know (D7 "every unknown-kind lease"; Language "D10's line … for a lease … it leaves because its kind is unknown") — green on arrival"""
+        self.given_store(lease(1, "Example Sim 1", 1, owner=OWNER, state="releasing", releasing_at=CLOCK - 30,
+                               clock=CLOCK))
+
+        result = self.release(OWNER)
+
+        self.assertEqual((0, []), (result.returncode, lines_with(result.stderr, FORCE_COMMAND)), result.stderr)
+
+    def test_prints_no_force_line__for_release_by_an_owner_when_another_owners_lease_is_releasing(self):
+        """another owner's `releasing` unknown-kind lease is not this owner's to be told of (D7 "every unknown-kind lease of the owner's") — green on arrival"""
+        tv = releasing(2, owner=OTHER_OWNER)
+        self.given_store(tv)
+
+        result = self.release(OWNER)
+
+        self.assertEqual((0, [], [tv]), (result.returncode, lines_with(result.stderr, FORCE_COMMAND),
+                                         self.stored_leases()), result.stderr)
+
+
+class NotStillStarting(TwoSimPool):
+    """R5: the owner's `acquire --slot 2` while its unknown-kind lease on slot 2 is `starting`."""
+
+    def acquire_slot_2_with(self, tv):
+        """A state directory holding only the store with `tv`, then `session-abc`'s
+        `acquire --slot 2`."""
+        shutil.rmtree(str(self.state_dir), ignore_errors=True)
+        self.given_store(tv)
+        return self.acquire(OWNER, "--slot", "2")
+
+    def test_is_refused_as_when_the_lease_is_held__for_acquire_slot_2_by_the_owner_of_a_starting_lease(self):
+        """the refusal's exit status and words are those the same request gets for a `held` lease — this version cannot start a device of that kind, so "still starting" promises a start that never comes (D7 R5 "refused with the words and exit status the same request gets when that lease is `held`")"""
+        when_held = self.acquire_slot_2_with(vision_lease())
+        self.assertEqual(3, when_held.returncode, when_held.stderr)
+        self.assertNotIn("Traceback", when_held.stderr)
+
+        result = self.acquire_slot_2_with(starting())
+
+        self.assertEqual((when_held.returncode, when_held.stdout, when_held.stderr),
+                         (result.returncode, result.stdout, result.stderr))
+
+    def test_never_says_still_starting__for_acquire_slot_2_by_the_owner_of_a_starting_lease(self):
+        """no line says the device is still starting for this owner (D7 R5 "never 'still starting for this owner'")"""
+        result = self.acquire_slot_2_with(starting())
+
+        self.assertNotRegex(both_streams(result), STILL_STARTING)
+
+    def test_keeps_the_starting_lease_unchanged__for_acquire_slot_2_by_its_owner(self):
+        """the refused request leaves the lease as it was (D7 "No other lease is released, renewed or touched differently") — green on arrival"""
+        tv = starting()
+
+        result = self.acquire_slot_2_with(tv)
+
+        self.assertEqual([tv], self.stored_leases(), result.stderr)
 
 
 if __name__ == "__main__":

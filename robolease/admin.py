@@ -16,6 +16,7 @@ VERB_WORDS = (
     ("reap", ("Drop the leases whose holders are gone, finish the releases cut short, and say which",)),
     ("repair", ("Set aside the store's broken entries after copying it; a dry run without --apply",)),
     ("reserve", ("With --slot N [--note TEXT], keep slot N from every request until it is unreserved",)),
+    ("skills", ("With --to DIR, copy the agent skills this install holds into DIR",)),
     ("unreserve", ("With --slot N, end slot N's reservation",)),
 )
 # SUMMARY's verb column: the width of the longest verb, `unreserve`.
@@ -28,6 +29,16 @@ REPAIR_COMMAND = cli.REPAIR_COMMAND
 INIT_COMMAND = "robolease-admin init"
 CONVERGE_COMMAND = "robolease-admin converge"
 NOT_CONVERGED = 1
+SKILLS_FOLDER = "skills"
+SKILL_FILE = "SKILL.md"
+# What `skills` finds at each skill's place in DIR.
+TO_WRITE, SAME, DIFFERS, LINK, NOT_FOLDER, NOT_FILE = "write", "same", "differs", "link", "not-folder", "not-file"
+SKILL_REFUSALS = {
+    LINK: "%s is a symbolic link, which this verb never writes through. Nothing was written.",
+    NOT_FOLDER: "%s is not a folder. Nothing was written.",
+    NOT_FILE: "%s is not a file. Nothing was written.",
+    DIFFERS: "%s differs from this install's copy. Nothing was written; run it again with --replace to write over it.",
+}
 
 SKIP_REASONS = {
     converge.NO_DEVICE_TYPE: "this Xcode has no device type %(model)s",
@@ -51,7 +62,7 @@ class _Parser(argparse.ArgumentParser):
 
 def _parser(verb):
     parser = cli.new_parser(_Parser, PROG, verb, VERB_WORDS)
-    if verb not in ("unreserve", "repair"):
+    if verb not in ("unreserve", "repair", "skills"):
         parser.add_argument("--spec", metavar="PATH",
                             help="The pool spec; else ROBOLEASE_SPEC, else %s" % cli.DEFAULT_SPEC)
     if verb == "converge":
@@ -79,6 +90,11 @@ def _parser(verb):
     elif verb == "repair":
         parser.add_argument("--apply", action="store_true",
                             help="Copy the store, then save it without what it cannot read")
+    elif verb == "skills":
+        parser.add_argument("--to", metavar="DIR", type=_folder, required=True,
+                            help="The folder to copy the skills into; made when missing")
+        parser.add_argument("--replace", action="store_true",
+                            help="Overwrite a skill's file there when it differs from this install's")
     else:
         parser.add_argument("--listing", metavar="PATH", help=cli.LISTING_HELP)
     return parser
@@ -88,6 +104,13 @@ def _note(text):
     """An argparse type: `text`, when it is in the note form."""
     if not broker.is_note(text):
         raise argparse.ArgumentTypeError("a note is 1 to 80 characters, each from space to ~")
+    return text
+
+
+def _folder(text):
+    """An argparse type: `text`, when it names a folder; an empty one would mean the current folder."""
+    if not text:
+        raise argparse.ArgumentTypeError('"" names no folder')
     return text
 
 
@@ -118,6 +141,8 @@ def _run_verb(verb, args):
             return unreserve(options)
         if verb == "repair":
             return repair(options)
+        if verb == "skills":
+            return copy_skills(options)
         return reap(options)
     except UsageError as error:
         sys.stderr.write(parser.format_usage())
@@ -504,7 +529,8 @@ def unreserve(options):
 def repair(options):
     """Names each part of the store this version cannot read; with --apply, copies the store byte
     for byte and saves it without them. Reads no spec and no listing, reaps nothing and touches no
-    device. A store a newer version wrote is left alone, exit 5."""
+    device. A store with a `schema` this version does not write, above its own or below it, is left
+    alone, exit 5; a save that fails removes the copy this call made, exit 5."""
     with store.lock(cli.state_dir()):
         path = os.path.join(cli.state_dir(), store.STORE_NAME)
         data = files.read_bytes(path)
@@ -512,8 +538,12 @@ def repair(options):
             print("%s: there is no lease store at %s; nothing needs repair." % (REPAIR_COMMAND, path))
             return exits.OK
         found = store.examine(path, data)
-        if found.newer is not None:
+        if found.is_newer:
             sys.stderr.write("%s: %s was written by a newer version of RoboLease; it is left as it was.\n"
+                             % (REPAIR_COMMAND, path))
+            return exits.UNREADABLE_STATE
+        if found.other_schema is not None:
+            sys.stderr.write("%s: %s has a schema this version does not read; it is left as it was.\n"
                              % (REPAIR_COMMAND, path))
             return exits.UNREADABLE_STATE
         if not found.set_aside:
@@ -529,10 +559,25 @@ def repair(options):
         except files.Unreadable as error:
             sys.stderr.write("%s: cannot make the copy %s. The store is left as it was.\n" % (REPAIR_COMMAND, error))
             return exits.UNREADABLE_STATE
-        store.Store(cli.state_dir(), found.leases, found.waiters, found.reservations, found.other_keys).save()
+        try:
+            store.Store(cli.state_dir(), found.leases, found.waiters, found.reservations, found.other_keys).save()
+        except files.Unreadable as error:
+            return save_failed(error, copy)
     print("%s: copied %s to %s, then saved it without:" % (REPAIR_COMMAND, path, copy))
     print_set_aside(found.set_aside)
     return exits.OK
+
+
+def save_failed(error, copy):
+    """Removes `copy`, which this call made, after the save `error` names failed; one line, exit 5."""
+    try:
+        os.remove(copy)
+    except OSError:
+        sys.stderr.write("%s: cannot save %s. The store is left as it was, and the copy %s is left behind.\n"
+                         % (REPAIR_COMMAND, error, copy))
+        return exits.UNREADABLE_STATE
+    sys.stderr.write("%s: cannot save %s. The store is left as it was.\n" % (REPAIR_COMMAND, error))
+    return exits.UNREADABLE_STATE
 
 
 def print_set_aside(set_aside):
@@ -550,6 +595,71 @@ def print_set_aside(set_aside):
 
 def owner_text(owner):
     return owner if broker.OWNER_FORM.fullmatch(owner) else "an owner whose name is not shown"
+
+
+def copy_skills(options):
+    """Copies each skill this install holds to `<--to>/<name>/SKILL.md`. Every place is looked at
+    before anything is written: a symbolic link, a non-folder, a non-file, or a file that differs
+    without --replace refuses the whole copy, exit 5. A file with the same bytes is left as it is."""
+    found = skills_source()
+    if found is None:
+        sys.stderr.write("%s skills: this install holds no skills, beside the package or at the checkout's root.\n"
+                         % PROG)
+        return exits.UNREADABLE_STATE
+    source, names = found
+    plans = [skill_plan(source, name, options.to) for name in names]
+    refused = [(state, place) for state, place, _ in plans
+               if state in (LINK, NOT_FOLDER, NOT_FILE) or (state == DIFFERS and not options.replace)]
+    for state, place in refused:
+        sys.stderr.write("%s skills: %s\n" % (PROG, SKILL_REFUSALS[state] % place))
+    if refused:
+        return exits.UNREADABLE_STATE
+    for state, target, data in plans:
+        if state == TO_WRITE:
+            files.create_bytes(target, data)
+            print("Wrote %s." % target)
+        elif state == DIFFERS:
+            files.replace_bytes(target, data)
+            print("Wrote %s over the file that differed." % target)
+        else:
+            print("Left %s unchanged: it already holds this install's copy." % target)
+    return exits.OK
+
+
+def skills_source():
+    """The skills folder and its skills' names, sorted: `robolease/skills` beside the package, else
+    the `skills` beside the package's folder, as a checkout has; None when neither folder is there
+    or the one found holds no skill."""
+    package = os.path.dirname(os.path.abspath(__file__))
+    for folder in (os.path.join(package, SKILLS_FOLDER), os.path.join(os.path.dirname(package), SKILLS_FOLDER)):
+        if not os.path.isdir(folder):
+            continue
+        try:
+            entries = os.listdir(folder)
+        except OSError as error:
+            raise files.Unreadable(folder, error.strerror or type(error).__name__) from None
+        names = sorted(name for name in entries if os.path.isfile(os.path.join(folder, name, SKILL_FILE)))
+        return (folder, names) if names else None
+    return None
+
+
+def skill_plan(source, name, to):
+    """(state, path, bytes) for one skill: the path the state is about, which for a refused folder
+    is the folder, and the install's bytes to write there."""
+    data = files.read_bytes(os.path.join(source, name, SKILL_FILE))
+    folder = os.path.join(to, name)
+    target = os.path.join(folder, SKILL_FILE)
+    if os.path.islink(folder):
+        return LINK, folder, data
+    if os.path.lexists(folder) and not os.path.isdir(folder):
+        return NOT_FOLDER, folder, data
+    if os.path.islink(target):
+        return LINK, target, data
+    if not os.path.lexists(target):
+        return TO_WRITE, target, data
+    if not os.path.isfile(target):
+        return NOT_FILE, target, data
+    return (SAME if files.read_bytes(target) == data else DIFFERS), target, data
 
 
 if __name__ == "__main__":

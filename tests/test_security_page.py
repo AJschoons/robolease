@@ -18,15 +18,28 @@ SECURITY = "SECURITY.md"
 SIGNERS = ".github/allowed_signers"
 NOREPLY_PRINCIPAL = re.compile(r"^[0-9]+\+[A-Za-z0-9-]+" + "@" + r"users\.noreply\.github\.com$")
 RECIPE = (
-    "git -c gpg.ssh.allowedSignersFile=.github/allowed_signers verify-tag v0.1.0",
+    "git -c gpg.ssh.allowedSignersFile=.github/allowed_signers verify-tag v0.1.1",
     "git -c gpg.ssh.allowedSignersFile=.github/allowed_signers verify-commit HEAD",
 )
 EMAIL = re.compile(r"[A-Za-z0-9._%+-]+" + "@" + r"[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
 LINE_LIMIT = 70
+# Every release tag, in the plural or as "every" or "each" one (robolease-035 D5).
+SIGNED_TAGS = re.compile(r"(?i)\brelease tags\b|\b(?:every|each) release tag\b")
 
 
 def read(relpath):
     return (ROOT / relpath).read_text(encoding="utf-8")
+
+
+def section_of(text, heading):
+    """The lines under the heading line `heading`, up to the next `## ` heading, joined; "" when there
+    is no such heading."""
+    lines = text.splitlines()
+    if heading not in lines:
+        return ""
+    start = lines.index(heading) + 1
+    end = next((index for index in range(start, len(lines)) if lines[index].startswith("## ")), len(lines))
+    return "\n".join(lines[start:end])
 
 
 class SignersFile(unittest.TestCase):
@@ -84,6 +97,12 @@ class SecurityPage(unittest.TestCase):
         fence = sh_fences(SECURITY)[0]
 
         self.assertEqual(list(RECIPE), [line for line in fence.splitlines() if line.startswith("git ")])
+
+    def test_says_the_release_tags_are_signed__not_one_tag(self):
+        """the signed-history section says the release tags carry a signature, not the one tag `v0.1.0` — a reader of 0.1.1 must know its tag is signed too (robolease-035 D5 "the security page says the release tags are signed") (assumed Q13)"""
+        section = " ".join(section_of(self.text, "## Signed commits and tags").split())
+
+        self.assertRegex(section, SIGNED_TAGS)
 
     def test_holds_no_email_address(self):
         """reports go through GitHub's private reporting; the page publishes no address (D3, D6)"""

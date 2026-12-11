@@ -302,5 +302,54 @@ class FollowUps(unittest.TestCase):
         self.assertRegex(" ".join(items), r"(?i)\bphysical\b|\biPhones?\b|\biPads?\b")
 
 
+# MARK: - robolease-035 U1 · docs/cli.md's repair section: a failed save (D6) and a schema below 1 (D8)
+
+SAVE_WORD = re.compile(r"(?i)\bsav(e|es|ed|ing)\b")
+FAIL_WORD = re.compile(r"(?i)\bfail|\bcannot\b|\bcan't\b|\bunable\b")
+COPY_GONE = re.compile(r"(?i)\bremov|\bdelet|\bno copy\b|\bleaves no\b|\bnot kept\b")
+BELOW_1 = re.compile(r"(?i)\bbelow 1\b|\bless than 1\b|\bunder 1\b|\blower than 1\b|\bnegative\b|\bzero\b")
+ABOVE_1 = re.compile(r"(?i)\babove\b|\bgreater than\b|\bhigher than\b|\bmore than 1\b|\bover 1\b")
+OLD_SCHEMA_SENTENCE = "whose `schema` is a whole number other than 1 was written by a newer version"
+
+
+class RepairSectionFailedSave(unittest.TestCase):
+
+    def setUp(self):
+        self.text = section_of("docs/cli.md", REPAIR_HEADING)
+
+    def test_says_a_failed_save_leaves_no_copy_and_exits_5(self):
+        """a paragraph with a sentence on the save failing says the copy is removed and gives exit 5 — the page said nothing about a save that fails (D6 "`docs/cli.md`'s `repair` section says what a failed save leaves"; base "`docs/cli.md:291-292` … nothing about a save that fails") (assumed Q9)"""
+        paragraphs = [one for one in paragraphs_of(self.text)
+                      if any(SAVE_WORD.search(sentence) and FAIL_WORD.search(sentence)
+                             for sentence in re.split(r"(?<=\.)\s+", one))]
+
+        self.assertTrue(paragraphs, self.text)
+        self.assertRegex(" ".join(paragraphs), COPY_GONE)
+        self.assertRegex(" ".join(paragraphs), EXIT_5)
+
+
+class RepairSectionSchema(unittest.TestCase):
+
+    def setUp(self):
+        self.text = section_of("docs/cli.md", REPAIR_HEADING)
+
+    def test_no_longer_says_any_schema_other_than_1_was_written_by_a_newer_version(self):
+        """the base sentence calling a `schema` of 0 newer is gone (D8 "`docs/cli.md:301-303` says the same"; base (c) "says a store or entry 'whose `schema` is a whole number other than 1 was written by a newer version'")"""
+        self.assertNotIn(OLD_SCHEMA_SENTENCE, blanks_as_one(self.text))
+
+    def test_says_a_schema_above_1_was_written_by_a_newer_version(self):
+        """a sentence ties "newer" to a `schema` above 1 (D8 R6 "a store whose `schema` is an integer above 1 … a line saying a newer version wrote it") (assumed Q9)"""
+        sentences = [one for one in sentences_of(self.text)
+                     if "schema" in one and ABOVE_1.search(one) and re.search(r"(?i)\bnewer\b", one)]
+
+        self.assertTrue(sentences, self.text)
+
+    def test_says_what_repair_does_with_a_schema_below_1(self):
+        """a sentence speaks of a `schema` below 1, which the page had folded into "newer" (D8 R7 "a store or entry whose `schema` is an integer below 1 (0, a negative number) is also left alone") (assumed Q9)"""
+        sentences = [one for one in sentences_of(self.text) if "schema" in one and BELOW_1.search(one)]
+
+        self.assertTrue(sentences, self.text)
+
+
 if __name__ == "__main__":
     unittest.main()
