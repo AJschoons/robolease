@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.2
+
+- The Claude Code plugin's `robolease` skill had a description that is not valid YAML, for a `: `
+  inside it. A reader that parses a skill's front matter as YAML skipped the skill, and
+  `npx skills add` is one such reader. The description now reads as YAML and says what it said
+  before.
+
 ## 0.1.1
 
 - Two skills for coding agents, in the open Agent Skills format: `robolease`, for an agent on a Mac

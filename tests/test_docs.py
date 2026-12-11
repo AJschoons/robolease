@@ -33,7 +33,7 @@ ADAPTER_README = "adapters/claude-code/README.md"
 SECURITY = "SECURITY.md"
 USAGE_SKILL = "skills/robolease/SKILL.md"
 SETUP_SKILL = "skills/robolease-setup/SKILL.md"
-VERSION = "0.1.1"
+VERSION = "0.1.2"
 
 FENCE_OPEN = re.compile(r"^```sh\s*$")
 JSON_FENCE_OPEN = re.compile(r"^```json\s*$")

@@ -1,6 +1,6 @@
 ---
 name: robolease
-description: Which iOS simulator, Android emulator or Android phone this session may use, and what to do when it has none. Use before aiming any tool at an iOS simulator, an Android emulator or an Android phone: boot, build, test, adb.
+description: Which iOS simulator, Android emulator or Android phone this session may use, and what to do when it has none. Use before aiming any tool at an iOS simulator, an Android emulator or an Android phone, to boot, build, test or run adb.
 ---
 
 # RoboLease

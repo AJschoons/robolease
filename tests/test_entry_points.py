@@ -21,13 +21,13 @@ if str(ROOT) not in sys.path:
 # (label, command prefix, exact --version output, first-line prefix of the usage)
 INVOCATIONS = (
     ("bin/robolease", (str(ROOT / "bin" / "robolease"),),
-     "robolease 0.1.1\n", "usage: robolease "),
+     "robolease 0.1.2\n", "usage: robolease "),
     ("bin/robolease-admin", (str(ROOT / "bin" / "robolease-admin"),),
-     "robolease-admin 0.1.1\n", "usage: robolease-admin "),
+     "robolease-admin 0.1.2\n", "usage: robolease-admin "),
     ("-m robolease.cli", (PYTHON, "-m", "robolease.cli"),
-     "robolease 0.1.1\n", "usage: robolease "),
+     "robolease 0.1.2\n", "usage: robolease "),
     ("-m robolease.admin", (PYTHON, "-m", "robolease.admin"),
-     "robolease-admin 0.1.1\n", "usage: robolease-admin "),
+     "robolease-admin 0.1.2\n", "usage: robolease-admin "),
 )
 
 SHIMS = INVOCATIONS[:2]
@@ -44,8 +44,8 @@ USAGE_ERRORS = (
 
 # (module, exact --version output, first-line prefix of the usage)
 MODULES = (
-    ("robolease.cli", "robolease 0.1.1\n", "usage: robolease "),
-    ("robolease.admin", "robolease-admin 0.1.1\n", "usage: robolease-admin "),
+    ("robolease.cli", "robolease 0.1.2\n", "usage: robolease "),
+    ("robolease.admin", "robolease-admin 0.1.2\n", "usage: robolease-admin "),
 )
 
 
@@ -90,7 +90,7 @@ class EntryPointTestCase(unittest.TestCase):
 class VersionFlag(EntryPointTestCase):
 
     def test_prints_program_and_version_on_stdout_and_exits_0__for_version(self):
-        """--version prints `<program> 0.1.1` alone on stdout — a wrong name or number misleads every bug report"""
+        """--version prints `<program> 0.1.2` alone on stdout — a wrong name or number misleads every bug report"""
         for label, prefix, version_output, _usage in INVOCATIONS:
             with self.subTest(label):
                 result = self.run_command(prefix, ["--version"])
@@ -169,11 +169,11 @@ class MainFunction(unittest.TestCase):
 
                 self.assertEqual((0, version_output), (code, out.getvalue()))
 
-    def test_package_version_is_0_1_1(self):
-        """robolease.__version__ is "0.1.1" — the one place the version lives, which pyproject.toml reads"""
+    def test_package_version_is_0_1_2(self):
+        """robolease.__version__ is "0.1.2" — the one place the version lives, which pyproject.toml reads"""
         package = importlib.import_module("robolease")
 
-        self.assertEqual("0.1.1", package.__version__)
+        self.assertEqual("0.1.2", package.__version__)
 
 
 # MARK: - a shim runs from any working directory

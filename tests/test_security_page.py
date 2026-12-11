@@ -18,7 +18,7 @@ SECURITY = "SECURITY.md"
 SIGNERS = ".github/allowed_signers"
 NOREPLY_PRINCIPAL = re.compile(r"^[0-9]+\+[A-Za-z0-9-]+" + "@" + r"users\.noreply\.github\.com$")
 RECIPE = (
-    "git -c gpg.ssh.allowedSignersFile=.github/allowed_signers verify-tag v0.1.1",
+    "git -c gpg.ssh.allowedSignersFile=.github/allowed_signers verify-tag v0.1.2",
     "git -c gpg.ssh.allowedSignersFile=.github/allowed_signers verify-commit HEAD",
 )
 EMAIL = re.compile(r"[A-Za-z0-9._%+-]+" + "@" + r"[A-Za-z0-9.-]+\.[A-Za-z]{2,}")

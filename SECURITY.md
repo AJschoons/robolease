@@ -15,10 +15,10 @@ on `main` requires signed commits and blocks force pushes and deletion, and a ru
 blocks deleting them.
 
 [`.github/allowed_signers`](.github/allowed_signers) holds the signing key. From a clone on `main`,
-with Git 2.34 or newer, these check the `v0.1.1` tag and the newest commit:
+with Git 2.34 or newer, these check the `v0.1.2` tag and the newest commit:
 
 ```sh
-git -c gpg.ssh.allowedSignersFile=.github/allowed_signers verify-tag v0.1.1
+git -c gpg.ssh.allowedSignersFile=.github/allowed_signers verify-tag v0.1.2
 git -c gpg.ssh.allowedSignersFile=.github/allowed_signers verify-commit HEAD
 ```
 

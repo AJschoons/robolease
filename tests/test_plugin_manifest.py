@@ -25,8 +25,8 @@ PLUGIN_USAGE_SKILL = PLUGIN_SKILLS / "robolease" / "SKILL.md"
 PLUGIN_SETUP_SKILL = PLUGIN_SKILLS / "robolease-setup" / "SKILL.md"
 ROOT_SETUP_SKILL = ROOT / "skills" / "robolease-setup" / "SKILL.md"
 ADAPTER_PAGE = PLUGIN / "README.md"
-# sha256 of `adapters/claude-code/skills/robolease/SKILL.md` at `96b468a` (`git show 96b468a:<path> | shasum -a 256`).
-PLUGIN_USAGE_SKILL_AT_BASE = "ebc73b4336f178e6a9933175837d5c0ee155b28b00918c11dee6cba6dd533642"
+# sha256 of `adapters/claude-code/skills/robolease/SKILL.md` as robolease-036 left it: its description's line 3 alone changed (`shasum -a 256 <path>`).
+PLUGIN_USAGE_SKILL_AT_BASE = "6bb2d2bbe755ddb1120da98029daedf9445243173ca5a71e09e70e53e1f3d533"
 # "set RoboLease up", "setting it up", "sets a Mac up": a form of "set", up to three words, then "up".
 SETS_UP = re.compile(r"(?i)\bset(?:s|ting)?\b(?:\W+\w+){0,3}?\W+up\b")
 
@@ -116,7 +116,7 @@ class PluginSkills(unittest.TestCase):
                          (PLUGIN_SETUP_SKILL.is_file(), PLUGIN_SETUP_SKILL.parent.is_symlink(), PLUGIN_SETUP_SKILL.is_symlink()))
 
     def test_its_own_usage_skill_is_byte_for_byte_as_at_the_base(self):
-        """the plugin's usage skill is unchanged since `96b468a` — the guard's suites pin its context blocks and refusals (robolease-035 D16 "its own usage skill, unchanged"; Invariants "the plugin's own skill are byte for byte as at `<base>`")"""
+        """the plugin's usage skill is byte for byte as robolease-036 left it, its description's line 3 alone changed since `96b468a` — the guard's suites pin its context blocks and refusals (robolease-035 D16 "its own usage skill, unchanged"; robolease-036 D2, D5)"""
         self.assertEqual(PLUGIN_USAGE_SKILL_AT_BASE, hashlib.sha256(PLUGIN_USAGE_SKILL.read_bytes()).hexdigest())
 
 

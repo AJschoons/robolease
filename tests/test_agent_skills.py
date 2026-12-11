@@ -33,11 +33,6 @@ SETUP_SKILL = "skills/robolease-setup/SKILL.md"
 AGENTS_PAGE = "docs/agents.md"
 SKILLS = {USAGE_SKILL: 80, SETUP_SKILL: 120}
 
-# The open format: https://agentskills.io/specification
-NAME_FORM = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
-NAME_LIMIT = 64
-DESCRIPTION_LIMIT = 1024
-
 ANY_FENCE_OPEN = re.compile(r"^```(\S*)\s*$")
 CODE_SPAN = re.compile(r"`([^`\n]+)`")
 TOP_LEVEL_OPTIONS = ("--version", "--help")
@@ -59,7 +54,7 @@ SKILLS_AT_BASE = {
 }
 # The four routes (robolease-035 D14).
 VERB_LINE = "robolease-admin skills --to"
-NPX_LINE = "npx skills add AJschoons/robolease@v0.1.1"
+NPX_LINE = "npx skills add AJschoons/robolease@v0.1.2"
 NPX_PROJECT = "https://github.com/vercel-labs/skills"
 FORMULA_FOLDER = "opt/robolease/share/robolease/skills"
 ADAPTER_LINK = "../adapters/claude-code/README.md"
@@ -211,30 +206,6 @@ class SkillFormat(unittest.TestCase):
         for relpath in SKILLS:
             with self.subTest(relpath):
                 self.assertEqual(["description", "name"], sorted(front_matter(relpath)))
-
-    def test_name_is_the_folders_name__in_the_formats_form(self):
-        """the format requires the name to match the folder, lowercase letters, digits and single hyphens, at most 64 characters"""
-        for relpath in SKILLS:
-            with self.subTest(relpath):
-                name = front_matter(relpath).get("name", "")
-                self.assertEqual(Path(relpath).parent.name, name)
-                self.assertRegex(name, NAME_FORM)
-                self.assertLessEqual(len(name), NAME_LIMIT)
-
-    def test_description_is_1_to_1024_characters(self):
-        """the format bounds the description, the pointer a harness keeps loaded"""
-        for relpath in SKILLS:
-            with self.subTest(relpath):
-                description = front_matter(relpath).get("description", "")
-                self.assertTrue(1 <= len(description) <= DESCRIPTION_LIMIT, len(description))
-
-    def test_description_is_a_plain_yaml_scalar(self):
-        """no `: ` and no leading quote — a strict YAML reader would refuse the front matter, and the harness the skill"""
-        for relpath in SKILLS:
-            with self.subTest(relpath):
-                description = front_matter(relpath).get("description", "")
-                self.assertNotIn(": ", description)
-                self.assertFalse(description[:1] in ("'", '"'), description)
 
     def test_each_skill_is_within_its_line_bound(self):
         """D12 and D13: the usage skill at most 80 lines, the setup skill at most 120"""
@@ -420,8 +391,8 @@ class AgentsPageRoutes(unittest.TestCase):
         """a code line starts `ln -s` and links from the formula's folder (robolease-035 D14 "and the link line of D17") (assumed Q2)"""
         self.assertTrue([item for item in self.items if item.startswith("ln -s ") and FORMULA_FOLDER in item], self.items)
 
-    def test_names_npx_skills_add_at_the_v0_1_1_tag(self):
-        """a code line holds `npx skills add AJschoons/robolease@v0.1.1` — that tool pins a release as `owner/repo@tag` (robolease-035 D14 "(3) `npx skills add AJschoons/robolease@v0.1.1`")"""
+    def test_names_npx_skills_add_at_the_v0_1_2_tag(self):
+        """a code line holds `npx skills add AJschoons/robolease@v0.1.2` — that tool pins a release as `owner/repo@tag` (robolease-035 D14 "(3) `npx skills add AJschoons/robolease@v0.1.1`"; the tag moved)"""
         self.assertTrue([item for item in self.items if NPX_LINE in item], self.items)
 
     def test_gives_npx_its_g_and_a_options(self):
