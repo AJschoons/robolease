@@ -1,7 +1,9 @@
-# RoboLease
+<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/logo-dark.svg"><img src="assets/logo-light.svg" width="160" height="160" alt="The RoboLease maker's mark: a robot's head inside a double-ringed seal that reads ROBOLEASE"></picture></p>
 
 **A simulator pool for AI coding agents.** Run several agents on one Mac, each on its own simulator,
 and keep your own simulators out of their hands.
+
+<picture><source media="(prefers-color-scheme: dark)" srcset="assets/hero-dark.svg"><img src="assets/hero-light.svg" alt="A blueprint of one Mac's pool: a robot at a lending desk hands tagged simulators and devices from the pool to agent sessions, and each is given back when done."></picture>
 
 You have three agents going on three branches, and they all reach for the booted iPhone. One
 reinstalls the app in the middle of another's UI test. Another shuts the simulator down and erases

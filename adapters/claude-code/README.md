@@ -1,3 +1,5 @@
+<picture><source media="(prefers-color-scheme: dark)" srcset="../../assets/logo-mark-dark.svg"><img src="../../assets/logo-mark-light.svg" width="64" height="64" alt="The RoboLease mark: a robot's head in a ring"></picture>
+
 # RoboLease for Claude Code
 
 This adapter gives each Claude Code session its own simulator from the RoboLease pool. By default a
