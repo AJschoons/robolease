@@ -5,7 +5,10 @@ order and its 0.1.1 entry, and the Homebrew formula's text (D2, D3, D5, D17). Th
 the formula's caveat are the Owner's copy: those tests pin what each must name, not how it is put.
 
 For robolease-036 the version and the tag are 0.1.2, the 0.1.1 entry is pinned as released, and the
-0.1.2 entry is held to D7's bound (D6, D7)."""
+0.1.2 entry is held to D7's bound (D6, D7).
+
+For robolease-041 the version and the tag are 0.1.3, the 0.1.2 entry is pinned as released, and the
+0.1.3 entry names each change a user of 0.1.2 can see."""
 import hashlib
 import re
 import shutil
@@ -145,14 +148,14 @@ class SkillsInThePackage(unittest.TestCase):
 class VersionLivesInOnePlace(unittest.TestCase):
 
     def test_package_init_sets_the_version(self):
-        """robolease/__init__.py holds `__version__ = "0.1.2"` — the one place to change it (robolease-035 D2)"""
-        self.assertRegex(read("robolease/__init__.py"), r'(?m)^__version__\s*=\s*"0\.1\.2"\s*$')
+        """robolease/__init__.py holds `__version__ = "0.1.3"` — the one place to change it (robolease-035 D2)"""
+        self.assertRegex(read("robolease/__init__.py"), r'(?m)^__version__\s*=\s*"0\.1\.3"\s*$')
 
     def test_no_other_packaged_file_spells_the_version(self):
-        """no other packaged file spells 0.1.2 — declared guard: against a second copy of the version, the one the next bump misses (robolease-035 D2)"""
+        """no other packaged file spells 0.1.3 — declared guard: against a second copy of the version, the one the next bump misses (robolease-035 D2)"""
         for relpath in ("pyproject.toml", "robolease/cli.py", "robolease/admin.py") + SHIMS:
             with self.subTest(relpath):
-                self.assertNotIn("0.1.2", read(relpath))
+                self.assertNotIn("0.1.3", read(relpath))
 
 
 # MARK: - the changelog: an entry per version, newest first (robolease-035 D3)
@@ -163,6 +166,8 @@ VERSION_HEADING = re.compile(r"^## ([0-9]+)\.([0-9]+)\.([0-9]+)$")
 ENTRY_0_1_0_SHA256 = "57e2f7fa1e2735735af4e63ec810dd3bd7399dcaf75d272248929f90e84675fb"
 # The 0.1.1 entry's lines, joined, as released at `3a09ca4`: sha256 of the text under `## 0.1.1`.
 ENTRY_0_1_1_SHA256 = "a53b0208bdbfbb238b8211f63175dcf08dd12696ae77efaca0beb003210ee7c2"
+# The 0.1.2 entry's lines, joined, as released at `dfb478c`: sha256 of the text under `## 0.1.2`.
+ENTRY_0_1_2_SHA256 = "e172aabe2b41fc407049b15edd0480d2f02d56cbb743490364e9ec933f653691"
 
 
 def changelog_headings():
@@ -197,8 +202,8 @@ def paragraphs_of(text):
 class ChangelogOrder(unittest.TestCase):
 
     def test_the_first_entry_is_the_versions(self):
-        """CHANGELOG.md's first `## ` heading is `## 0.1.2` — a release whose entry is missing, or below an older one, misleads whoever reads its notes (robolease-035 D3 "the first `## ` heading is the version's")"""
-        self.assertEqual("## 0.1.2", (changelog_headings() or [None])[0])
+        """CHANGELOG.md's first `## ` heading is `## 0.1.3` — a release whose entry is missing, or below an older one, misleads whoever reads its notes (robolease-035 D3 "the first `## ` heading is the version's")"""
+        self.assertEqual("## 0.1.3", (changelog_headings() or [None])[0])
 
     def test_every_heading_is_a_version(self):
         """each `## ` heading is a version and nothing else — a heading like `## Unreleased` breaks the first-entry rule and the release notes the script takes (robolease-035 D3 "every heading is a version")"""
@@ -218,6 +223,10 @@ class ChangelogOrder(unittest.TestCase):
     def test_keeps_the_0_1_1_entry_as_released(self):
         """the text under `## 0.1.1` is byte for byte as at `3a09ca4`, tag `v0.1.1` — a released entry rewritten no longer says what that release held (robolease-036 D6 "the 0.1.1 entry is not edited")"""
         self.assertEqual(ENTRY_0_1_1_SHA256, hashlib.sha256(changelog_entry("## 0.1.1").encode("utf-8")).hexdigest())
+
+    def test_keeps_the_0_1_2_entry_as_released(self):
+        """the text under `## 0.1.2` is byte for byte as at `dfb478c`, tag `v0.1.2` — a released entry rewritten no longer says what that release held (robolease-041)"""
+        self.assertEqual(ENTRY_0_1_2_SHA256, hashlib.sha256(changelog_entry("## 0.1.2").encode("utf-8")).hexdigest())
 
 
 # MARK: - the changelog's 0.1.1 entry: what it names (robolease-035 D3's bound; the words are the Owner's copy)
@@ -313,12 +322,46 @@ class ChangelogEntry0_1_2(unittest.TestCase):
                                         self.entry))
 
 
+# MARK: - the changelog's 0.1.3 entry: what it names (robolease-041; the words are the Owner's copy)
+
+# One token per change of 0.1.3 a user of 0.1.2 can see, each matched in the entry with its line breaks joined.
+ENTRY_0_1_3_CHANGES = (
+    ("converge keeps a runtime that shares a row's runtime name", r"robolease-admin converge"),
+    ("the setup skill waits on the person's yes", r"`robolease-setup`"),
+    ("the setup skill records a runtime's identifier", r"`runtime_id`"),
+    ("the plugin's usage skill leases first", r"`robolease acquire"),
+    ("the guard's refusal for text it cannot read", r"(?i)\bguard\b"),
+    ("the install page's pipx step", r"pipx ensurepath"),
+    ("the formula's caveats", r"\bHomebrew\b"),
+)
+
+
+class ChangelogEntry0_1_3(unittest.TestCase):
+
+    def setUp(self):
+        self.entry = changelog_entry("## 0.1.3")
+        self.flat = " ".join(self.entry.split())
+
+    def test_names_each_change_a_user_can_see(self):
+        """the entry names converge, the setup skill, `runtime_id`, the plugin skill's `robolease acquire`, the guard, `pipx ensurepath` and Homebrew — the changes since 0.1.2 a user meets (robolease-041; robolease-040's change description)"""
+        for change, token in ENTRY_0_1_3_CHANGES:
+            with self.subTest(change):
+                self.assertRegex(self.flat, token)
+
+    def test_names_no_internal_unit_and_no_test(self):
+        """no unit id (`U40`), no work id (`robolease-040`), no finding id (`F2`), no test name, no `tests/` path and no script — a user cannot look any of them up (robolease-036 D7, kept for 0.1.3)"""
+        self.assertTrue(self.entry, "CHANGELOG.md has no `## 0.1.3` entry")
+
+        self.assertEqual([], re.findall(r"\b[UFR][0-9]+\b|\brobolease-[0-9]{3}\b|\btest_[a-z0-9_]+|\btests/|\bpublish-[0-9-]+\.sh\b",
+                                        self.entry))
+
+
 # MARK: - the pages and the formula name the release (robolease-035 D5)
 
 INSTALL_PAGE_COMMANDS = (
-    "pipx install git+https://github.com/AJschoons/robolease@v0.1.2",
-    "git clone --branch v0.1.2 https://github.com/AJschoons/robolease",
-    "claude plugin marketplace add AJschoons/robolease#v0.1.2",
+    "pipx install git+https://github.com/AJschoons/robolease@v0.1.3",
+    "git clone --branch v0.1.3 https://github.com/AJschoons/robolease",
+    "claude plugin marketplace add AJschoons/robolease#v0.1.3",
 )
 
 
@@ -331,17 +374,17 @@ class InstallPageNamesTheRelease(unittest.TestCase):
         """none of the page's six mentions of the release still says 0.1.0 — a reader would install the old tag (robolease-035 D5 "`docs/install.md` (its six mentions)")"""
         self.assertEqual([], [line for line in self.text.splitlines() if "0.1.0" in line])
 
-    def test_pins_each_command_to_the_v0_1_2_tag(self):
-        """the `pipx`, `git clone` and `claude plugin marketplace add` lines name `v0.1.2` — each install is pinned to the release's tag (robolease-035 D5; the lines as at `96b468a`, the tag moved)"""
+    def test_pins_each_command_to_the_v0_1_3_tag(self):
+        """the `pipx`, `git clone` and `claude plugin marketplace add` lines name `v0.1.3` — each install is pinned to the release's tag (robolease-035 D5; the lines as at `96b468a`, the tag moved)"""
         lines = [line for fence in sh_fences("docs/install.md") for line in fence.splitlines()]
         for command in INSTALL_PAGE_COMMANDS:
             with self.subTest(command):
                 self.assertIn(command, lines)
 
-    def test_names_0_1_2_where_it_names_the_release(self):
-        """the opening names RoboLease 0.1.2 and the tag `v0.1.2`, and the checkout's commands print `0.1.2` (robolease-035 D5; the sentences as at `96b468a`, the version moved)"""
+    def test_names_0_1_3_where_it_names_the_release(self):
+        """the opening names RoboLease 0.1.3 and the tag `v0.1.3`, and the checkout's commands print `0.1.3` (robolease-035 D5; the sentences as at `96b468a`, the version moved)"""
         flat = " ".join(self.text.split())
-        for token in ("RoboLease 0.1.2", "`v0.1.2`", "`robolease 0.1.2`", "`robolease-admin 0.1.2`"):
+        for token in ("RoboLease 0.1.3", "`v0.1.3`", "`robolease 0.1.3`", "`robolease-admin 0.1.3`"):
             with self.subTest(token):
                 self.assertIn(token, flat)
 
@@ -349,7 +392,7 @@ class InstallPageNamesTheRelease(unittest.TestCase):
 # MARK: - the Homebrew formula: the tag, the skills, the caveat and its test (robolease-035 D5, D17)
 
 FORMULA = "packaging/homebrew/robolease.rb"
-FORMULA_URL = 'url "https://github.com/AJschoons/robolease/archive/refs/tags/v0.1.2.tar.gz"'
+FORMULA_URL = 'url "https://github.com/AJschoons/robolease/archive/refs/tags/v0.1.3.tar.gz"'
 ZERO_SHA256 = 'sha256 "%s"' % ("0" * 64)
 SHA256_COMMENT = "# The tag's tarball does not exist until the tag is pushed; its sha256 is filled in then."
 VIRTUALENV_LINE = "virtualenv_install_with_resources"
@@ -379,8 +422,8 @@ class HomebrewFormula(unittest.TestCase):
         self.text = read(FORMULA)
         self.lines = [line.strip() for line in self.text.splitlines()]
 
-    def test_fetches_the_v0_1_2_tag(self):
-        """the `url` is the tarball of `v0.1.2` — the tap's formula is written from this one (robolease-035 D5 "`packaging/homebrew/robolease.rb:6`")"""
+    def test_fetches_the_v0_1_3_tag(self):
+        """the `url` is the tarball of `v0.1.3` — the tap's formula is written from this one (robolease-035 D5 "`packaging/homebrew/robolease.rb:6`")"""
         self.assertIn(FORMULA_URL, self.lines)
 
     def test_keeps_the_zero_sha256_and_its_comment(self):

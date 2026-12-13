@@ -22,7 +22,7 @@ robolease --version
 ```
 
 When the command is missing, show the person the three ways to install in `docs/install.md`
-(https://github.com/AJschoons/robolease/blob/v0.1.2/docs/install.md): Homebrew, `pipx`, or a checkout
+(https://github.com/AJschoons/robolease/blob/v0.1.3/docs/install.md): Homebrew, `pipx`, or a checkout
 pinned to the release tag. They choose, and install it themselves or ask you to. Done when
 `robolease --version` prints a version.
 
@@ -58,7 +58,7 @@ set +o noclobber
 off again. Each simulator is one row: give each its own `slot`, 1, 2, 3 and so on, and its own
 `name`, such as `Pool Sim 2`. A row whose runtime's name is listed twice also carries `"runtime_id"`,
 the identifier from step 2. `default_runtime` is the runtime a request gets when it names none. `docs/spec.md`
-(https://github.com/AJschoons/robolease/blob/v0.1.2/docs/spec.md) has every key, and the rows for
+(https://github.com/AJschoons/robolease/blob/v0.1.3/docs/spec.md) has every key, and the rows for
 Android emulators and physical devices. Done when the file holds a row for every agreed simulator.
 
 ## 4. Create the simulators, with the person's yes
@@ -100,7 +100,7 @@ Simulators, emulators and devices on this Mac are shared through RoboLease. Befo
 ```
 
 Then copy the usage skill, `skills/robolease/SKILL.md`
-(https://github.com/AJschoons/robolease/blob/v0.1.2/skills/robolease/SKILL.md), into the folder the
+(https://github.com/AJschoons/robolease/blob/v0.1.3/skills/robolease/SKILL.md), into the folder the
 harness reads skills from, as `robolease/SKILL.md` there: `.agents/skills/` is the convention
 several harnesses share, and Claude Code reads `.claude/skills/`. In Claude Code, ask the person
 first whether they will install the adapter of step 7: it brings its own skill, so with it the copy
@@ -110,11 +110,11 @@ person chose the adapter.
 ## 7. Wire the harness
 
 - Claude Code: point the person at the adapter's page, `adapters/claude-code/README.md`
-  (https://github.com/AJschoons/robolease/blob/v0.1.2/adapters/claude-code/README.md). It leases a
+  (https://github.com/AJschoons/robolease/blob/v0.1.3/adapters/claude-code/README.md). It leases a
   simulator when a session first needs one and gives it back when the session ends. Installing it
   is the person's.
 - Any other harness: `docs/writing-an-adapter.md`
-  (https://github.com/AJschoons/robolease/blob/v0.1.2/docs/writing-an-adapter.md) shows how to lease
+  (https://github.com/AJschoons/robolease/blob/v0.1.3/docs/writing-an-adapter.md) shows how to lease
   at session start and give the device back at session end.
 
 Done when you have given the person the link for their harness.

@@ -47,14 +47,14 @@ SETUP_MODEL = "iPhone 17 Pro"
 SETUP_DEVICE = "Pool Sim 1"
 
 INSTALL_PAGE = "docs/install.md"
-# sha256 of each root skill (`shasum -a 256 <path>`): the usage skill at `96b468a`, the setup skill as robolease-040 left it.
+# sha256 of each root skill (`shasum -a 256 <path>`): the usage skill at `96b468a`, the setup skill as robolease-041 left it.
 SKILLS_AT_BASE = {
     USAGE_SKILL: "3aa6e3d957766d31558b0ea1c587448d293b0a9b6b03b1edebfc714e2c8c5ee3",
-    SETUP_SKILL: "7377a6fde6d544550be23bc58de2829bdd1e4a1a87a1462e78ab68abf870f053",
+    SETUP_SKILL: "9616a7bd6af097d24d82fcfad2804ff488bd806a1e98297e244f358fc5952f08",
 }
 # The four routes (robolease-035 D14).
 VERB_LINE = "robolease-admin skills --to"
-NPX_LINE = "npx skills add AJschoons/robolease@v0.1.2"
+NPX_LINE = "npx skills add AJschoons/robolease@v0.1.3"
 NPX_PROJECT = "https://github.com/vercel-labs/skills"
 FORMULA_FOLDER = "opt/robolease/share/robolease/skills"
 ADAPTER_LINK = "../adapters/claude-code/README.md"
@@ -398,8 +398,8 @@ class AgentsPageRoutes(unittest.TestCase):
         """a code line starts `ln -s` and links from the formula's folder (robolease-035 D14 "and the link line of D17") (assumed Q2)"""
         self.assertTrue([item for item in self.items if item.startswith("ln -s ") and FORMULA_FOLDER in item], self.items)
 
-    def test_names_npx_skills_add_at_the_v0_1_2_tag(self):
-        """a code line holds `npx skills add AJschoons/robolease@v0.1.2` — that tool pins a release as `owner/repo@tag` (robolease-035 D14 "(3) `npx skills add AJschoons/robolease@v0.1.1`"; the tag moved)"""
+    def test_names_npx_skills_add_at_the_v0_1_3_tag(self):
+        """a code line holds `npx skills add AJschoons/robolease@v0.1.3` — that tool pins a release as `owner/repo@tag` (robolease-035 D14 "(3) `npx skills add AJschoons/robolease@v0.1.1`"; the tag moved)"""
         self.assertTrue([item for item in self.items if NPX_LINE in item], self.items)
 
     def test_gives_npx_its_g_and_a_options(self):

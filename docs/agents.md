@@ -19,9 +19,9 @@ or hand it to you, since `robolease-admin converge --apply` creates and deletes 
 - **Homebrew** installs both in `$(brew --prefix)/opt/robolease/share/robolease/skills`, which stays
   put across upgrades. Link each one into your harness's folder, as in
   `ln -s $(brew --prefix)/opt/robolease/share/robolease/skills/robolease ~/.claude/skills/`.
-- **`npx skills add AJschoons/robolease@v0.1.2`** is [another project's tool](https://github.com/vercel-labs/skills):
+- **`npx skills add AJschoons/robolease@v0.1.3`** is [another project's tool](https://github.com/vercel-labs/skills):
   `-g` installs for your user rather than one project, and `-a` names the agent, as in
-  `npx skills add AJschoons/robolease@v0.1.2 -g -a claude-code`. It collects anonymous usage data,
+  `npx skills add AJschoons/robolease@v0.1.3 -g -a claude-code`. It collects anonymous usage data,
   which `DISABLE_TELEMETRY=1` turns off.
 - **`robolease-admin skills --to <folder>`** works with every install. It copies, so after an
   upgrade, run it again with `--replace`:

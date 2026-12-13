@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.1.3
+
+- `robolease-admin converge` no longer prints a line that would delete a runtime, or a simulator on
+  it, when that runtime shares its name with a row's runtime, such as a second runtime of one name
+  that some Xcodes list for a single model. It still lists that runtime, with its identifier when
+  that is in its form.
+- The setup skill, `robolease-setup`, has the agent show each `robolease-admin` line and run it only
+  after the person's yes, or hand it to them. For a runtime whose name is listed twice it records
+  the identifier and writes it into the row as `runtime_id`. Its links name the release's tag, not
+  `main`.
+- With no lease yet, the Claude Code plugin's `robolease` skill leases a simulator first with
+  `robolease acquire`.
+- When the guard refuses a command for text it cannot read, it names the forms it cannot read and
+  says to run the tool as a command of its own.
+- `docs/install.md` adds `pipx ensurepath` to the `pipx` install. The Homebrew formula's caveats
+  tell a Claude Code plugin user to skip the skill links.
+
 ## 0.1.2
 
 - The Claude Code plugin's `robolease` skill had a description that is not valid YAML, for a `: `
