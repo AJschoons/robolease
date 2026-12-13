@@ -27,9 +27,12 @@ With `pipx` installed, this installs the two commands from the repository at the
 
 ```sh
 pipx install git+https://github.com/AJschoons/robolease@v0.1.2
+pipx ensurepath
 ```
 
-The build fetches setuptools from PyPI.
+The build fetches setuptools from PyPI. pipx puts the two commands in `~/.local/bin` by default, and
+`pipx ensurepath` adds that folder to the `PATH` of new terminals when it is missing there, so open
+a new terminal after it. Then `robolease --version` prints `robolease 0.1.2`.
 
 ## A pinned checkout
 

@@ -414,6 +414,12 @@ class HomebrewFormula(unittest.TestCase):
 
         self.assertEqual([], [line for line in ln_lines if "skills" not in line.split()[-1]])
 
+    def test_caveats_tell_a_claude_code_plugin_user_to_skip_the_links(self):
+        """a caveat line names the Claude Code plugin and that it brings its own skills — linked as well, a session holds two skills of one name (040 D5; U39 F9)"""
+        caveats = ruby_block(self.text, "def caveats")
+
+        self.assertTrue([line for line in caveats if "plugin" in line and "skills" in line], caveats)
+
     def test_caveats_name_the_agents_page(self):
         """the caveat names `docs/agents.md` — the page with the other routes and harnesses (robolease-035 D17 "and names `docs/agents.md`")"""
         self.assertIn("docs/agents.md", "\n".join(ruby_block(self.text, "def caveats")))

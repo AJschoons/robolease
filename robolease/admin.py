@@ -322,17 +322,21 @@ def size_line(found):
 
 def retired_lines(retired, row_runtimes):
     """Each retired runtime, and the lines that would remove it for the person to run. One whose
-    name is in `row_runtimes` is named by its identifier too."""
+    name is in `row_runtimes` is named by its identifier too, and gets no removal line: it is the
+    rows' own version, not an older one."""
     images = None
     if any(is_empty for _, _, is_empty in retired):
         images = ios_simulator.runtime_images(cli.seconds_from(cli.LIST_TIMEOUT_SEAM, ios_simulator.LIST_TIMEOUT_SECONDS))
     lines = []
     for runtime, device_ids, is_empty in retired:
-        if runtime.name in row_runtimes and ios_simulator.is_identifier(runtime.identifier):
+        is_namesake = runtime.name in row_runtimes
+        if is_namesake and ios_simulator.is_identifier(runtime.identifier):
             lines.append("retired: %s (%s) is installed and no row's runtime_id names it" % (
                 runtime_text(runtime), runtime.identifier))
         else:
             lines.append("retired: %s is installed and no row names it" % runtime_text(runtime))
+        if is_namesake:
+            continue
         if device_ids:
             lines.append("  xcrun simctl delete %s" % " ".join(device_ids))
         image_id = None if not is_empty or images is None else images.get(runtime.identifier)

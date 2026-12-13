@@ -21,7 +21,7 @@ import subprocess
 import unittest
 from pathlib import Path
 
-from robolease import admin, cli
+from robolease import __version__, admin, cli
 from tests.fake_xcrun import runtime
 from tests.lease_harness import TIMEOUT
 from tests.test_docs import FENCES, LINK, PageFences, fences_of, relative_links, sections, sh_fences
@@ -47,10 +47,10 @@ SETUP_MODEL = "iPhone 17 Pro"
 SETUP_DEVICE = "Pool Sim 1"
 
 INSTALL_PAGE = "docs/install.md"
-# sha256 of each root skill at `96b468a` (`git show 96b468a:<path> | shasum -a 256`).
+# sha256 of each root skill (`shasum -a 256 <path>`): the usage skill at `96b468a`, the setup skill as robolease-040 left it.
 SKILLS_AT_BASE = {
     USAGE_SKILL: "3aa6e3d957766d31558b0ea1c587448d293b0a9b6b03b1edebfc714e2c8c5ee3",
-    SETUP_SKILL: "9bd2811ab78168bdb427d871b35d78e17f5f61977dedc17dc5244fe1ce50a81d",
+    SETUP_SKILL: "7377a6fde6d544550be23bc58de2829bdd1e4a1a87a1462e78ab68abf870f053",
 }
 # The four routes (robolease-035 D14).
 VERB_LINE = "robolease-admin skills --to"
@@ -228,7 +228,14 @@ class UsageSkill(unittest.TestCase):
 
 
 class SetupSkill(unittest.TestCase):
-    """D13: the person runs every `robolease-admin` line; the skill never uses `init`."""
+    """D13, as 040 D2 relaxed it: every `robolease-admin` line waits on the person's yes; the skill never uses `init`."""
+
+    def test_links_this_repositorys_files_at_this_versions_tag(self):
+        """every link to a file of this repository names `v` and this version — `main` moves past the release the reader installed (040 D3; U39 F10)"""
+        refs = re.findall(r"https://github\.com/AJschoons/robolease/blob/([^/\s)]+)/", read(SETUP_SKILL))
+
+        self.assertTrue(refs, "the skill links no file of this repository")
+        self.assertEqual({"v" + __version__}, set(refs))
 
     def test_names_no_robolease_admin_init(self):
         """D21: `init` with no simulator named `<prefix> <n>` writes a spec with no rows, so the skill writes the spec itself"""
@@ -352,7 +359,7 @@ class AgentsPage(unittest.TestCase):
 class SkillsAsAtTheBase(unittest.TestCase):
 
     def test_each_root_skill_is_byte_for_byte_as_at_the_base(self):
-        """`skills/robolease/SKILL.md` and `skills/robolease-setup/SKILL.md` are unchanged since `96b468a` — the one copy of each, read by `npx skills add`, the package and the plugin's copy (robolease-035 D10 "Those two files are not edited by this stack"; Invariants)"""
+        """`skills/robolease/SKILL.md` and `skills/robolease-setup/SKILL.md` are as last reviewed (`SKILLS_AT_BASE`) — the one copy of each, read by `npx skills add`, the package and the plugin's copy (robolease-035 D10 "Those two files are not edited by this stack"; Invariants)"""
         for relpath, digest in SKILLS_AT_BASE.items():
             with self.subTest(relpath):
                 self.assertEqual(digest, hashlib.sha256((ROOT / relpath).read_bytes()).hexdigest())

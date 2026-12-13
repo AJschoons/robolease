@@ -25,8 +25,9 @@ PLUGIN_USAGE_SKILL = PLUGIN_SKILLS / "robolease" / "SKILL.md"
 PLUGIN_SETUP_SKILL = PLUGIN_SKILLS / "robolease-setup" / "SKILL.md"
 ROOT_SETUP_SKILL = ROOT / "skills" / "robolease-setup" / "SKILL.md"
 ADAPTER_PAGE = PLUGIN / "README.md"
-# sha256 of `adapters/claude-code/skills/robolease/SKILL.md` as robolease-036 left it: its description's line 3 alone changed (`shasum -a 256 <path>`).
-PLUGIN_USAGE_SKILL_AT_BASE = "6bb2d2bbe755ddb1120da98029daedf9445243173ca5a71e09e70e53e1f3d533"
+# sha256 of `adapters/claude-code/skills/robolease/SKILL.md` as robolease-040 left it (`shasum -a 256 <path>`).
+PLUGIN_USAGE_SKILL_AT_BASE = "efcc09b23f1034af8fc572a498b3605422f2d9a9f550938138c0fa5e7db56386"
+LEASE_FIRST = 'robolease acquire --owner "$ROBOLEASE_OWNER"'
 # "set RoboLease up", "setting it up", "sets a Mac up": a form of "set", up to three words, then "up".
 SETS_UP = re.compile(r"(?i)\bset(?:s|ting)?\b(?:\W+\w+){0,3}?\W+up\b")
 
@@ -115,8 +116,15 @@ class PluginSkills(unittest.TestCase):
         self.assertEqual((True, False, False),
                          (PLUGIN_SETUP_SKILL.is_file(), PLUGIN_SETUP_SKILL.parent.is_symlink(), PLUGIN_SETUP_SKILL.is_symlink()))
 
+    def test_its_usage_skill_leases_first_and_falls_back_on_the_refusal__with_no_context_block(self):
+        """with no context block, the skill gives the `acquire` line before the refused-once route — an agent that reads the refusal as the way in aims a command at a made-up simulator to be refused (040 D4; U39 F4)"""
+        section = PLUGIN_USAGE_SKILL.read_text(encoding="utf-8").split("**No RoboLease context block**", 1)[1].split("\n\n", 1)[0]
+
+        self.assertEqual((True, True), (LEASE_FIRST in section, "refused once" in section), section)
+        self.assertLess(section.find(LEASE_FIRST), section.find("refused once"), section)
+
     def test_its_own_usage_skill_is_byte_for_byte_as_at_the_base(self):
-        """the plugin's usage skill is byte for byte as robolease-036 left it, its description's line 3 alone changed since `96b468a` — the guard's suites pin its context blocks and refusals (robolease-035 D16 "its own usage skill, unchanged"; robolease-036 D2, D5)"""
+        """the plugin's usage skill is byte for byte as robolease-040 left it — the guard's suites pin its context blocks and refusals (robolease-035 D16; robolease-036 D2, D5; 040 D4)"""
         self.assertEqual(PLUGIN_USAGE_SKILL_AT_BASE, hashlib.sha256(PLUGIN_USAGE_SKILL.read_bytes()).hexdigest())
 
 

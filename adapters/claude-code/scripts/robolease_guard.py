@@ -145,7 +145,9 @@ XCODEBUILD_DESTINATION = "an `xcodebuild` destination must be `id=` a device thi
 XCODEBUILD_TEST = "`xcodebuild test` with no `-destination` picks a device itself."
 KILL = "killing a simulator process stops the devices of every session on this machine."
 ADMIN = "`robolease-admin` is the maintainer's command."
-OPAQUE = "the command runs text the guard cannot read, and that text names a simulator or device tool."
+OPAQUE = "the command runs text the guard cannot read, such as `$(…)`, a backquote, a here-document, \
+or a command given to `eval`, `bash`, `sh`, `zsh` or `xargs`, and that text names a simulator or device tool; \
+run that tool as a command of its own, written out."
 TOOL_INPUT = "the simulator tool must name a device this session holds as its `udid`."
 DEVICECTL_DEVICE_RULE = "an `xcrun devicectl device` command must name a physical device this session holds, \
 once, as `--device <id>`, and carry no other single-dash word holding `d`, since `devicectl` may read it as `-d`."

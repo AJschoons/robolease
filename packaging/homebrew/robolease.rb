@@ -28,8 +28,9 @@ class Robolease < Formula
       For a harness that reads ~/.claude/skills, link each one there:
         ln -s #{opt_pkgshare}/skills/robolease ~/.claude/skills/
         ln -s #{opt_pkgshare}/skills/robolease-setup ~/.claude/skills/
+      With the Claude Code plugin, skip the links: the plugin brings its own skills.
       Other harnesses, and other ways to get the skills:
-        https://github.com/AJschoons/robolease/blob/main/docs/agents.md
+        https://github.com/AJschoons/robolease/blob/v#{version}/docs/agents.md
     EOS
   end
 

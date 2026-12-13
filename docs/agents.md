@@ -9,8 +9,8 @@ them, not only Claude Code:
 | [`skills/robolease`](../skills/robolease/SKILL.md) | An agent on a Mac that already has a pool: lease a device, use it, give it back |
 | [`skills/robolease-setup`](../skills/robolease-setup/SKILL.md) | An agent asked to set RoboLease up on a Mac and wire it into a project |
 
-The setup skill has the agent read and write, and hands you every `robolease-admin` line to run
-yourself, since `robolease-admin converge --apply` creates and deletes simulators on your Mac.
+The setup skill has the agent read and write, and run a `robolease-admin` line only after your yes,
+or hand it to you, since `robolease-admin converge --apply` creates and deletes simulators on your Mac.
 
 ## Getting them into a harness
 
@@ -47,7 +47,7 @@ In short:
    and wait while I install it.
 2. List this Mac's simulator models and runtimes, and agree with me what the pool holds.
 3. Write the spec at ~/.config/robolease/pool.json. If a file is already there, stop and ask me.
-4. Hand me the `robolease-admin converge` lines, and I'll run them myself.
+4. Show me each `robolease-admin converge` line, and run it only after my yes.
 5. Check it with `robolease status` and `robolease run`.
 6. Add a short block to this project's agent instructions saying simulators are leased through
    RoboLease and to run `robolease rules` first, and copy skills/robolease/SKILL.md to where you

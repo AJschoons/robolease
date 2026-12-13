@@ -9,11 +9,12 @@ Simulators on this machine are shared by every session through a pool. A session
 holding none, with no RoboLease context block, and is leased one when it first aims `xcrun simctl`,
 `xcodebuild` or the simulator tool at a simulator.
 
-**No RoboLease context block** is the usual start. When the task needs a simulator, run the
-simulator command it needs, aimed at the simulator you want. It is usually refused once, and the
-refusal names the device id RoboLease has just leased to this session. Run the command again with
-that id, written out: as the device argument of `xcrun simctl`, and as `-destination id=<id>` for
-`xcodebuild`. `$ROBOLEASE_DEVICE_ID` is not set for that device, so write the id out.
+**No RoboLease context block** is the usual start. When the task needs a simulator, lease it first:
+`robolease acquire --owner "$ROBOLEASE_OWNER"` prints the `device_id` it leased to this session.
+Aim every tool at that id, written out: as the device argument of `xcrun simctl`, and as
+`-destination id=<id>` for `xcodebuild`. `$ROBOLEASE_DEVICE_ID` is not set for that device, so
+write the id out. A session that skips that step has its first simulator command refused once, and
+the refusal names the device id RoboLease has just leased to it: run the command again with that id.
 
 A context block, when there is one:
 

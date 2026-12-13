@@ -8,8 +8,9 @@ runs none of those lines.
 
 A retired runtime is not drift: `--check` neither counts nor prints one (017 D8). The dry run's
 line for a retired runtime that shares a row's runtime name also holds its identifier when
-that is in its form (017 D9). The `--check` row for a retired `iOS 26.2` alone is in
-`test_converge_check`, with the drift.
+that is in its form (017 D9). Such a namesake is the same iOS version as the rows', not an older one,
+so the dry run prints no line that would remove it or a device on it (040 D1). The `--check` row
+for a retired `iOS 26.2` alone is in `test_converge_check`, with the drift.
 
 Every command runs as `bin/robolease-admin` under `tests.support.scratch_env`, set up by
 `tests/lease_harness.py`. Now is the clock seam, `CLOCK`."""
@@ -114,15 +115,28 @@ class RetiredByIdentifier(RetiredPool):
     def given_rows_with_runtime_id(self):
         self.given_spec([row(1, "Example Sim 1", runtime_id=RUNTIME_ID), row(2, "Example Sim 2", runtime_id=RUNTIME_ID)])
 
-    def test_lists_only_the_second_runtimes_image_for_runtime_delete__for_a_dry_run_when_every_row_carries_the_first_runtimes_id(self):
-        """rows that name a runtime by identifier leave its namesake retired — and only it (D12 "A row names a runtime by its `runtime_id` when it has one"; U2 "the second is retired")"""
+    def test_prints_no_runtime_delete_line__for_a_dry_run_when_every_row_carries_the_first_runtimes_id(self):
+        """a namesake with no device gets no runtime delete line — it is the rows' own iOS version, such as the one Xcode ships for one model, not an old one to reclaim (040 D1, the Owner 2026-12-13 "List, no delete lines")"""
         self.given_rows_with_runtime_id()
 
         result = self.converge()
 
-        self.assertTrue(lines_with(result.stdout, RUNTIME_DELETE_COMMAND, SECOND_IMAGE_ID), result.stdout)
-        self.assertEqual([], lines_with(result.stdout, IMAGE_ID), result.stdout)
+        self.assertEqual([], lines_with(result.stdout, RUNTIME_DELETE_COMMAND), result.stdout)
+        self.assertNotIn(SECOND_IMAGE_ID, result.stdout)
         self.assertNotIn(device_id(9), result.stdout)
+
+    def test_lists_the_namesake_and_prints_no_delete_line_for_its_device__for_a_dry_run_when_a_device_with_no_rows_name_is_on_it(self):
+        """the person's device on a namesake is never offered for deletion — a stock simulator of the rows' own iOS version is not the pool's to remove (040 D1, the Owner 2026-12-13 "List, no delete lines")"""
+        self.given_devices(sim("Example Sim 1", 1, runtime_id=RUNTIME_ID), sim("Example Sim 2", 2, runtime_id=RUNTIME_ID),
+                           sim("Example Sim 8", 8, runtime_id=SECOND_RUNTIME_ID),
+                           runtimes=[runtime(RUNTIME, RUNTIME_ID), runtime(RUNTIME, SECOND_RUNTIME_ID)])
+        self.given_rows_with_runtime_id()
+
+        result = self.converge()
+
+        self.assertTrue(lines_beginning(result.stdout, RETIRED_LINE, RUNTIME, SECOND_RUNTIME_ID), result.stdout)
+        self.assertEqual([], lines_with(result.stdout, DELETE_COMMAND), result.stdout)
+        self.assertNotIn(device_id(8), result.stdout)
 
     def test_prints_nothing_and_exits_0__for_check_when_every_row_carries_the_first_runtimes_id(self):
         """row 22: a second `iOS 27.2` no row's `runtime_id` names is not drift — every session-start check would nag over a runtime the person keeps on purpose (017 D8; A1 "B")"""

@@ -230,7 +230,10 @@ its row. It deletes only a simulator that carries a row's name and does not matc
 when no lease names it, it is not booted, and the row can be created again. It never touches a
 simulator whose name is no row's, and never deletes or edits an existing AVD. With `bloat_gb` in
 the spec, it also lists each pool simulator larger than that, with the `xcrun simctl erase` line that
-would empty it; it lists retired runtimes too. It erases and removes neither.
+would empty it. It also lists retired runtimes, each an `iOS ` runtime no row names, with the lines
+that would remove one. A runtime that shares its name with a row's runtime, such as the one Xcode
+ships for a single model, is listed with its identifier when that is in its form, and with no such
+line. It erases and removes neither.
 
 It exits 1 when something waits, when several devices carry a row's name, when a row's runtime name
 is ambiguous or its `runtime_id` names a runtime with another name, when an AVD's files are in the

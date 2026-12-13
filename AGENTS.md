@@ -41,7 +41,7 @@ These are the rules for changing it.
 | `adapters/claude-code/assets/logo-mark.png` | The plain mark as a 512×512 PNG, the plugin's `icon` in `plugin.json`; Anthropic's plugin directory reads it and Claude Code does not |
 | `.claude-plugin/marketplace.json` | The marketplace file that lists the adapter as the plugin `robolease` |
 | `skills/robolease/SKILL.md` | The usage skill, in the open Agent Skills format, for an agent of any harness on a Mac that has a pool: run `robolease rules` first, choose an owner, `run` or `acquire` and `release`; it restates no per-kind rule |
-| `skills/robolease-setup/SKILL.md` | The setup skill, for an agent asked to set RoboLease up on a Mac and in a project: it writes the spec by hand and hands the person every `robolease-admin` line |
+| `skills/robolease-setup/SKILL.md` | The setup skill, for an agent asked to set RoboLease up on a Mac and in a project: it writes the spec by hand and runs a `robolease-admin` line only after the person's yes, or hands it to them |
 | `docs/agents.md` | Where the two skills are, how a harness gets them, and the onboarding prompt a person pastes into an agent |
 | `SECURITY.md` | The security page: reporting a vulnerability, what is signed and the two commands that check it, how installs are pinned, the trust model, and what RoboLease runs and touches |
 | `.github/allowed_signers` | One line in OpenSSH's allowed-signers form naming the key that signs commits and tags; the one tracked file the personal-details check lets name a GitHub noreply address |
@@ -183,8 +183,9 @@ begins `iOS ` and that no row names. A row names a runtime by its `runtime_id` w
 `runtime` name. Converge without `--check` lists each, with an `xcrun simctl delete` line for the
 devices on it that carry no row's name, or, when no device is on it and its image id can be read,
 an `xcrun simctl runtime delete` line. A retired runtime whose name a row's `runtime` carries is
-listed with its identifier too, when the identifier is in its form. Converge never erases a device
-or removes a runtime, and neither finding changes the exit status above. `converge --check` creates, deletes and erases nothing: it prints
+listed with its identifier too, when the identifier is in its form, and with no line that would
+remove it or a device on it: it is the rows' own version, such as one Xcode ships for one model.
+Converge never erases a device or removes a runtime, and neither finding changes the exit status above. `converge --check` creates, deletes and erases nothing: it prints
 nothing and exits 0 when the simulators match the spec, and otherwise prints a short summary of what
 differs and exits 1. A row to create, an off-spec device, several devices with a row's name, an
 ambiguous runtime name, a `runtime_id` that names a runtime with another name and an oversized
